@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Social Snoot · Instagram</title>
+    <link rel="stylesheet" href="panel.css">
+    <script type="module" src="panel.js"></script>
+  </head>
+  <body>
+    <header>
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/>
+        <circle cx="17.5" cy="6.5" r="1" fill="currentColor" stroke="none"/>
+      </svg>
+      <h1>Feed assistant</h1>
+    </header>
+    <main>
+      <div class="row">
+        <strong id="account">Checking account…</strong>
+        <button id="connect" type="button">Reconnect</button>
+      </div>
+      <section id="setup" hidden>
+        <h2>Connect your feed</h2>
+        <p>Sign in to Instagram in this Chrome window. Open Home in English, then select Reconnect.</p>
+        <button id="openFeed" type="button">Open Instagram Home</button>
+      </section>
+      <details id="checks">
+        <summary id="readiness">Check local AI</summary>
+        <p id="controls"></p>
+        <button type="button" id="testAI">Test Apple Intelligence</button>
+        <p id="aiResult" role="status">Uses a sample caption. No Instagram actions.</p>
+      </details>
+      <nav aria-label="Assistant views" hidden>
+        <button data-view="run" aria-pressed="true">Session</button>
+        <button data-view="results" aria-pressed="false">Review <span id="reviewCount"></span></button>
+        <button data-view="rules" aria-pressed="false">Rules</button>
+        <button data-view="history" aria-pressed="false">Activity</button>
+      </nav>
+      <form novalidate hidden>
+        <fieldset id="settings">
+          <section id="run">
+            <label for="interests">What should catch your eye?</label>
+            <textarea id="interests" maxlength="500" required rows="4" placeholder="Topics, creators and how you want to sound">Independent filmmaking, animation and behind-the-scenes craft. Be curious and conversational. Skip promotions.</textarea>
+            <fieldset class="actions">
+              <legend>Let AI choose when to</legend>
+              <label><input id="like" type="checkbox" checked> Like</label>
+              <label><input id="comment" type="checkbox" checked> Comment</label>
+              <label><input id="follow" type="checkbox" checked> Follow</label>
+              <label><input id="save" type="checkbox"> Save</label>
+            </fieldset>
+            <div class="row">
+              <label for="limit">Posts to check</label>
+              <select id="limit">
+                <option>1</option><option>3</option><option selected>5</option><option>10</option><option>20</option><option>30</option>
+              </select>
+            </div>
+            <label class="mode"><input id="live" type="checkbox"> Run live on Instagram</label>
+            <p id="explain"></p>
+          </section>
+          <section id="rules" hidden>
+            <h2>Daily limits</h2>
+            <p>Attempts count even if unconfirmed. Resets at local midnight.</p>
+            <div class="caps">
+              <label>Likes<input type="number" id="likeCap" required min="0" max="100" value="20"></label>
+              <label>Comments<input type="number" id="commentCap" required min="0" max="100" value="5"></label>
+              <label>Follows<input type="number" id="followCap" required min="0" max="100" value="5"></label>
+              <label>Saves<input type="number" id="saveCap" required min="0" max="100" value="10"></label>
+            </div>
+            <div class="row">
+              <label for="gap">Minimum gap (seconds)</label>
+              <input id="gap" type="number" min="2" max="3600" value="10" required>
+            </div>
+            <h2>Working hours</h2>
+            <p>Local time. Set the same start and end for all day.</p>
+            <div class="times">
+              <label>From<input type="time" id="from" required value="00:00"></label>
+              <label>Until<input type="time" id="until" required value="00:00"></label>
+            </div>
+            <h2>Audience</h2>
+            <p>Separate handles or phrases with commas or new lines. Exclusions always win.</p>
+            <label for="includeAuthors">Only these creators</label>
+            <textarea id="includeAuthors" rows="2" maxlength="4000" placeholder="All creators"></textarea>
+            <label for="excludeAuthors">Skip these creators</label>
+            <textarea id="excludeAuthors" rows="2" maxlength="4000" placeholder="@handle, @another"></textarea>
+            <label for="includeWords">Match any phrase or hashtag</label>
+            <textarea id="includeWords" rows="2" maxlength="1000" placeholder="cinematography, #shortfilm"></textarea>
+            <label for="excludeWords">Skip if mentioned</label>
+            <textarea id="excludeWords" rows="2" maxlength="1000" placeholder="giveaway, #ad"></textarea>
+            <div class="row">
+              <label for="days">Post age</label>
+              <select id="days">
+                <option value="0">Any age</option><option value="1">Last 24 hours</option>
+                <option value="7">Last week</option><option value="30">Last 30 days</option>
+              </select>
+            </div>
+            <label class="mode"><input type="checkbox" id="unique"> One post per creator per session</label>
+            <button type="button" id="saveRules">Save settings</button>
+          </section>
+        </fieldset>
+        <button id="start" type="submit" disabled>Preview feed</button>
+        <progress id="progress" aria-label="Posts checked" hidden></progress>
+        <div class="controls">
+          <button id="pause" type="button" hidden>Pause</button>
+          <button id="stop" type="button" hidden>Stop session</button>
+        </div>
+      </form>
+      <p role="status" id="status"></p>
+      <section id="results" hidden>
+        <p id="empty">Preview your feed to review suggestions here.</p>
+        <div id="queue" hidden>
+          <div class="row">
+            <h2 id="matches">Suggestions</h2>
+            <button type="button" id="discard">Discard</button>
+          </div>
+          <p id="saved"></p>
+          <div class="selection">
+            <button type="button" id="all">All</button>
+            <button type="button" id="none">None</button>
+            <label><input id="matchesOnly" type="checkbox" checked> Matches only</label>
+          </div>
+        </div>
+        <ol id="activity" aria-label="Session activity"></ol>
+        <div id="send" hidden>
+          <button type="button" id="selected">Run selected live</button>
+          <p id="selectionDetail"></p>
+        </div>
+      </section>
+      <section id="history" hidden>
+        <h2>Remaining today</h2>
+        <div class="caps" id="remaining"></div>
+        <div class="row">
+          <label for="filter">Activity</label>
+          <select id="filter">
+            <option value="">All actions</option><option value="like">Likes</option>
+            <option value="comment">Comments</option><option value="follow">Follows</option>
+            <option value="save">Saves</option><option value="uncertain">Unconfirmed</option>
+          </select>
+        </div>
+        <button type="button" id="export">Export CSV</button>
+        <p id="summary"></p>
+        <ul id="log"></ul>
+      </section>
+    </main>
+  </body>
+</html>

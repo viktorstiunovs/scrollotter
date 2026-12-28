@@ -1,0 +1,428 @@
+// Offline end-to-end check: real unpacked extension, disposable profile, intercepted feed.
+import assert from 'node:assert/strict';
+import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium } from 'playwright';
+import { run, select } from './extension/session.js';
+
+const decision = { like: true, follow: true, comment: 'How did you diffuse the window light?', reason: 'Practical lighting.' };
+const post = { like: true, follow: true, comment: true, caption: 'Window light' };
+assert.deepEqual(select(post, { ...decision, like: false }, post), []);
+assert.deepEqual(select(post, decision, { comment: true }), ['comment']);
+assert.deepEqual(select(post, { ...decision, comment: 'Visit me at spam.example' }, post), ['like', 'follow']);
+assert.throws(() => select(post, { ...decision, follow: 'true' }, post));
+const controller = new AbortController();
+const duringRead = { call: async () => {
+  controller.abort();
+  return { post };
+} };
+await assert.rejects(run(duringRead, { limit: 1 }, controller.signal, () => {}, () => {}), { name: 'AbortError' });
+
+const fixture = `
+<nav><a href="/owner/">Profile</a></nav>
+<main><article>
+  <header><a href="/creator/">creator</a>
+    <button onclick="this.textContent='Following'">Follow</button>
+    <a href="/creator/p/abc123/"><time>12m</time></a>
+  </header>
+  <img width="290" height="180" alt="Soft sunlight in the studio">
+  <div role="button" onclick="this.firstChild.setAttribute('aria-label','Unlike')"><svg aria-label="Like" width="24" height="24"></svg></div>
+  <button onclick="this.firstChild.setAttribute('aria-label','Remove')"><svg aria-label="Save" width="24" height="24"></svg></button>
+  <div><span><a href="/creator/">creator</a></span> This short film was shot on a phone. We used baking paper over the window to soften the harsh noon light.</div>
+  <button onclick="throw Error('wrong heart')"><svg aria-label="Like" width="12" height="12"></svg></button>
+  <form><textarea aria-label="Add a comment…" oninput="this.nextElementSibling.disabled = !this.value"></textarea>
+    <button type="button" disabled onclick="const row=document.createElement('div');row.innerHTML='<a href=/owner/>owner</a> ';row.append(this.previousElementSibling.value);this.parentNode.before(row);this.previousElementSibling.value=''">Post</button>
+  </form>
+</article></main>
+<script>
+  window.actions = [];
+  window.clickTimes = [];
+  document.addEventListener('click', e => {
+    clickTimes.push(Date.now());
+    actions.push(e.target.innerText || e.target.firstChild.getAttribute('aria-label'));
+  }, true);
+</script>`;
+
+const directory = join(import.meta.dirname, 'extension');
+const profile = await mkdtemp(join(tmpdir(), 'snoot-test-'));
+const host = 'net.socialsnoot.instagram.json';
+const context = await chromium.launchPersistentContext(profile, {
+  channel: 'chromium', headless: true, serviceWorkers: 'allow',
+  args: [`--disable-extensions-except=${directory}`, `--load-extension=${directory}`],
+  viewport: { width: 360, height: 800 },
+});
+try {
+  await mkdir(join(profile, 'NativeMessagingHosts'), { recursive: true });
+  await copyFile(join(homedir(), 'Library/Application Support/Google/Chrome/NativeMessagingHosts', host),
+    join(profile, 'NativeMessagingHosts', host));
+  const errors = [];
+  context.on('weberror', (event) => errors.push(event.error().message));
+  await context.route('https://**', (route) => route.request().url() === 'https://www.instagram.com/'
+    ? route.fulfill({ contentType: 'text/html; charset=utf-8', body: fixture })
+    : route.abort());
+  const feed = context.pages()[0];
+  await feed.goto('https://www.instagram.com/');
+  const panel = await context.newPage();
+  await panel.goto('chrome-extension://ljdhomolocjlndcipmacggficdfcneeo/panel.html');
+  await feed.bringToFront();
+  const click = (id) => panel.locator(`#${id}`).evaluate((el) => el.click());
+  const screenshot = async (name) => {
+    if (process.env.SCREENSHOTS) await panel.screenshot({
+      path: join(process.env.SCREENSHOTS, `${name}.png`), fullPage: true,
+    });
+  };
+  const actions = () => feed.evaluate(() => window.actions);
+  const view = (name) => panel.locator(`[data-view="${name}"]`).evaluate((el) => el.click());
+  const finish = async (id = 'start') => {
+    await click(id);
+    await panel.waitForFunction(() => document.getElementById('stop').hidden, null, { polling: 100, timeout: 30000 });
+    return panel.locator('#status').innerText();
+  };
+  await click('connect');
+  await panel.locator('#start:enabled').waitFor({ timeout: 4000 });
+  assert.equal(await panel.locator('#account').innerText(), '@owner');
+  assert.match(await panel.locator('#readiness').innerText(), /1 of 1/);
+  await click('readiness');
+  await click('testAI');
+  await panel.locator('#testAI:enabled').waitFor();
+  assert.match(await panel.locator('#aiResult').textContent(), /Local AI is ready/);
+  assert.deepEqual(await actions(), []);
+  await screenshot('readiness');
+  await feed.evaluate(() => {
+    document.querySelector('nav a').innerHTML = '<img alt="Profile">';
+    const article = document.querySelector('article');
+    const semantic = document.createElement('div');
+    semantic.setAttribute('role', 'article');
+    semantic.innerHTML = article.innerHTML;
+    article.replaceWith(semantic);
+    const like = semantic.querySelector('[role=button]');
+    like.setAttribute('aria-label', 'Like');
+    like.firstChild.removeAttribute('aria-label');
+  });
+  await click('connect');
+  await panel.locator('#start:enabled').waitFor();
+  assert.match(await panel.locator('#controls').textContent(), /1 like/);
+  await feed.evaluate(() => {
+    const like = document.querySelector('[role=button]');
+    like.after(like.cloneNode(true));
+  });
+  await click('connect');
+  await panel.locator('#start:enabled').waitFor();
+  assert.match(await panel.locator('#readiness').innerText(), /0 of 1/);
+  await feed.evaluate(() => {
+    document.querySelectorAll('[role=button]').forEach((el) => el.remove());
+    const author = document.querySelector('[role=article] > div a');
+    author.href = '/alice/';
+    author.textContent = '@alice';
+    document.querySelector('[aria-label=Like]').setAttribute('width', '24');
+  });
+  await click('connect');
+  await panel.locator('#start:enabled').waitFor();
+  assert.match(await panel.locator('#readiness').innerText(), /0 of 1/);
+  await feed.reload();
+  await click('connect');
+  await panel.locator('#start:enabled').waitFor();
+  await view('rules');
+  await panel.fill('#gap', '2');
+  await click('saveRules');
+  await panel.locator('#run').waitFor();
+  await panel.selectOption('#limit', '1');
+  await panel.fill('#interests', 'Independent filmmaking, especially practical lighting tricks.');
+  assert.match(await finish(), /Preview complete/);
+  assert.deepEqual(await actions(), []);
+  console.log('On-device preview:', await panel.locator('ol').innerText());
+  if (process.env.SCREENSHOTS) {
+    for (const [colorScheme, width] of [['light', 390], ['dark', 320]]) {
+      await panel.emulateMedia({ colorScheme });
+      await panel.setViewportSize({ width, height: 800 });
+      await panel.screenshot({ path: join(process.env.SCREENSHOTS, `snoot-${colorScheme}.png`), fullPage: true });
+      assert(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    }
+  }
+  // Hold model output constant for mutation tests, independent of OS model updates.
+  await panel.evaluate((reply) => { chrome.runtime.sendNativeMessage = async () => reply; }, decision);
+  await view('run');
+  await click('live');
+  assert.match(await finish(), /Session complete/);
+  assert.deepEqual(await actions(), ['Like', 'Follow', 'Post']);
+  const [likeAt, followAt, commentAt] = await feed.evaluate(() => window.clickTimes);
+  assert.ok(followAt - likeAt >= 2000 && commentAt - followAt >= 2000);
+  assert.equal(await feed.locator('form').evaluate((el) => el.previousElementSibling.innerText), `owner ${decision.comment}`);
+  const reset = async () => {
+    await feed.reload();
+    await click('connect');
+    await panel.locator('#start:enabled').waitFor();
+    await click('live');
+  };
+  await reset();
+  assert.match(await finish(), /Session complete/);
+  assert.deepEqual(await actions(), []);
+  assert.match(await panel.locator('ol').innerText(), /Previously attempted/);
+  await panel.evaluate(() => chrome.storage.local.clear());
+  await reset();
+  await panel.evaluate((reply) => {
+    chrome.runtime.sendNativeMessage = () => new Promise((resolve) => { window.release = () => resolve(reply); });
+  }, decision);
+  await click('start');
+  await panel.waitForFunction(() => window.release, null, { polling: 50 });
+  await feed.locator('nav a').evaluate((el) => { el.href = '/other/'; });
+  await panel.evaluate(() => window.release());
+  await panel.locator('#stop').waitFor({ state: 'hidden' });
+  assert.match(await panel.locator('#status').innerText(), /account changed/);
+  assert.deepEqual(await actions(), []);
+  await panel.evaluate(() => { delete window.release; });
+  await reset();
+  await click('start');
+  await panel.waitForFunction(() => window.release, null, { polling: 50 });
+  await click('stop');
+  await panel.locator('#stop').waitFor({ state: 'hidden', timeout: 2000 });
+  await panel.evaluate(() => window.release());
+  assert.deepEqual(await actions(), []);
+  assert.match(await panel.locator('#status').innerText(), /Stopped/);
+
+  await panel.evaluate(() => chrome.storage.local.clear());
+  await panel.evaluate((reply) => { chrome.runtime.sendNativeMessage = async () => reply; }, decision);
+  await reset();
+  await feed.evaluate(() => {
+    const article = document.querySelector('article');
+    article.querySelector('[role=button]').addEventListener('click', (event) => {
+      const svg = event.currentTarget.firstChild;
+      setTimeout(() => svg.setAttribute('aria-label', 'Like'), 650);
+    });
+    const second = article.cloneNode(true);
+    second.querySelector('time').parentNode.href = '/p/nextpost/';
+    article.after(second);
+  });
+  await panel.selectOption('#limit', '3');
+  assert.match(await finish(), /won’t be retried/);
+  assert.deepEqual(await actions(), ['Like']);
+  await reset();
+  await panel.selectOption('#limit', '1');
+  await feed.locator('textarea').fill('My own unsent draft');
+  await feed.locator('header button').evaluate((el) => { el.textContent = 'Following'; });
+  assert.match(await finish(), /Session complete/);
+  assert.deepEqual(await actions(), []);
+  assert.equal(await feed.locator('textarea').inputValue(), 'My own unsent draft');
+
+  await reset();
+  await feed.evaluate(() => {
+    const header = document.querySelector('header');
+    header.insertAdjacentHTML('afterbegin', '<a href="/collaborator/">collaborator</a>');
+  });
+  assert.match(await finish(), /Could not read/);
+  assert.deepEqual(await actions(), []);
+  await reset();
+  await feed.locator('time').evaluate((time) => { time.parentNode.href = '/other/p/abc123/'; });
+  assert.match(await finish(), /Could not read/);
+  assert.deepEqual(await actions(), []);
+
+  await reset();
+  await feed.locator('form').evaluate((form) => form.before('View all 15 comments'));
+  await click('like');
+  await click('follow');
+  assert.match(await finish(), /Session complete/);
+  assert.deepEqual(await actions(), []);
+  await reset();
+  await feed.evaluate(() => {
+    document.querySelector('form').insertAdjacentHTML('beforebegin',
+      '<div><a href="/owner/">owner</a> How did you diffuse the window light? Extra text.</div>');
+  });
+  const checkTarget = (action) => panel.evaluate(async ({ action, decision }) => {
+    const { connect } = await import('./session.js');
+    const { call, owner } = await connect();
+    return call(action === 'comment' ? 'verify' : 'click', {
+      owner, post: { id: 'abc123', author: 'creator' }, action, comment: decision.comment,
+    });
+  }, { action, decision });
+  assert.deepEqual(await checkTarget('comment'), { confirmed: false });
+  await feed.locator('main').evaluate((main) => { main.style.marginTop = '2000px'; });
+  await assert.rejects(checkTarget('like'), /out of view/);
+  assert.deepEqual(await actions(), []);
+
+  await reset();
+  await panel.selectOption('#limit', '3');
+  await click('like');
+  await click('comment');
+  await feed.evaluate(() => {
+    const first = document.querySelector('article');
+    for (let i = 1; i <= 4; i++) {
+      const article = first.cloneNode(true);
+      article.querySelector('time').parentNode.href = `/p/post${i}/`;
+      document.querySelector('main').append(article);
+    }
+  });
+  assert.match(await finish(), /Checked 3 posts/);
+  // The earlier uncertain like still counts as attempted. Only posts 1 and 2 qualify.
+  assert.deepEqual(await actions(), ['Like', 'Like']);
+  assert.deepEqual(await feed.locator('article [role=button] svg').evaluateAll(
+    (icons) => icons.map((icon) => icon.getAttribute('aria-label'))
+  ), ['Like', 'Unlike', 'Unlike', 'Like', 'Like']);
+
+  await panel.evaluate(() => chrome.storage.local.clear());
+  await reset();
+  await view('rules');
+  await panel.fill('#includeAuthors', '@CREATOR');
+  await panel.fill('#excludeWords', '#ad');
+  await feed.locator('article > div').last().evaluate((el) => el.append('x'.repeat(1000), ' #ad'));
+  await panel.fill('#gap', '2');
+  await panel.fill('#saveCap', '1');
+  await click('saveRules');
+  await panel.locator('#run').waitFor();
+  await panel.selectOption('#limit', '1');
+  await click('save');
+  await panel.evaluate((reply) => {
+    window.modelCalls = 0;
+    chrome.runtime.sendNativeMessage = async () => { window.modelCalls++; return reply; };
+  }, decision);
+  assert.match(await finish(), /Preview complete/);
+  assert.match(await panel.locator('#activity').innerText(), /Excluded phrase/);
+  assert.equal(await panel.evaluate(() => window.modelCalls), 0);
+  await view('rules');
+  await panel.fill('#excludeWords', 'advertisement');
+  if (process.env.SCREENSHOTS) await panel.screenshot({ path: join(process.env.SCREENSHOTS, 'rules.png'), fullPage: true });
+  await click('saveRules');
+  await panel.locator('#run').waitFor();
+  assert.match(await finish(), /Preview complete/);
+  await feed.locator('article > div').last().evaluate((el) => el.append(' Different caption suffix.'));
+  assert.match(await finish('selected'), /Session complete/);
+  assert.match(await panel.locator('#activity').innerText(), /changed or no longer loaded/);
+  assert.deepEqual(await actions(), []);
+  await reset();
+  await click('live');
+  assert.match(await finish(), /Preview complete/);
+  await panel.locator('#activity [value="like"]').uncheck();
+  await panel.locator('#activity [value="follow"]').uncheck();
+  const draft = panel.locator('#activity textarea');
+  await draft.fill('https://example.com');
+  assert.match(await finish('selected'), /without links/);
+  const edited = 'How far was that window from the subject?';
+  await draft.fill(edited);
+  await panel.locator('.inspect').click();
+  await panel.getByText('Showing @creator in the feed.').waitFor();
+  assert.equal(await draft.inputValue(), edited);
+  assert.equal(await panel.evaluate(() => window.modelCalls), 2);
+  // A fresh start that fails before dispatch must not replace the previous edit.
+  await view('run');
+  await panel.evaluate(() => { chrome.runtime.sendNativeMessage = async () => { throw Error('Host unavailable'); }; });
+  assert.match(await finish(), /Local AI unavailable/);
+  await panel.evaluate(() => {
+    const read = chrome.storage.session.get.bind(chrome.storage.session);
+    chrome.storage.session.get = async (...args) => {
+      const snapshot = await read(...args);
+      await new Promise((resolve) => { window.completeRead = resolve; });
+      return snapshot;
+    };
+  });
+  await click('connect');
+  await panel.waitForFunction(() => window.completeRead, null, { polling: 50 });
+  await panel.bringToFront();
+  await panel.getByText('Reconnect to verify account').waitFor();
+  await panel.evaluate(() => window.completeRead());
+  assert.equal(await panel.locator('#activity textarea').count(), 0);
+  await screenshot('disconnected');
+  await panel.reload();
+  await panel.locator('#openFeed').waitFor();
+  await click('openFeed');
+  await panel.getByText(/Review restored/).waitFor();
+  assert.equal(context.pages().length, 2);
+  assert.deepEqual(await actions(), []);
+  assert.equal(await panel.isChecked('#live'), false);
+  await view('results');
+  assert.equal(await draft.inputValue(), edited);
+  assert.equal(await panel.locator('#activity input:checked').count(), 2);
+  await click('none');
+  assert.ok(await panel.isDisabled('#selected'));
+  await click('all');
+  assert.equal(await panel.locator('#activity input:checked').count(), 4);
+  await panel.locator('#activity [value="like"]').uncheck();
+  await panel.locator('#activity [value="follow"]').uncheck();
+  await panel.evaluate((reply) => {
+    window.modelCalls = 0;
+    chrome.runtime.sendNativeMessage = async () => { window.modelCalls++; return reply; };
+  }, decision);
+  await click('selected');
+  await feed.waitForFunction(() => window.actions.includes('Save'));
+  await click('pause');
+  await panel.getByText('Paused. Resume to continue this session.').waitFor();
+  assert.deepEqual(await actions(), ['Save']);
+  await click('pause');
+  await panel.locator('#stop').waitFor({ state: 'hidden' });
+  assert.deepEqual(await actions(), ['Save', 'Post']);
+  assert.equal(await panel.evaluate(() => window.modelCalls), 0);
+  assert.equal(await feed.locator('form').evaluate((el) => el.previousElementSibling.innerText), `owner ${edited}`);
+  await view('history');
+  await panel.getByText('2 attempts · 2 observed on screen').waitFor();
+  await panel.selectOption('#filter', 'comment');
+  assert.equal(await panel.locator('#log li').count(), 1);
+  if (process.env.SCREENSHOTS) await panel.screenshot({ path: join(process.env.SCREENSHOTS, 'history.png'), fullPage: true });
+  const downloaded = panel.waitForEvent('download');
+  await click('export');
+  const file = await downloaded;
+  assert.equal(file.suggestedFilename(), 'owner-activity.csv');
+  const { readFile } = await import('node:fs/promises');
+  assert.match(await readFile(await file.path(), 'utf8'), /How far was that window/);
+  await reset();
+  await feed.locator('time').evaluate((time) => { time.parentNode.href = '/p/another/'; });
+  await view('rules');
+  await panel.fill('#gap', '120');
+  await click('saveRules');
+  await panel.locator('#run').waitFor();
+  await click('like');
+  await click('follow');
+  await click('comment');
+  assert.match(await finish(), /Preview complete/);
+  assert.match(await panel.locator('#activity').innerText(), /Daily save limit/);
+  await view('run');
+  await click('like');
+  await click('live');
+  await click('start');
+  await panel.getByText(/Next action in/).waitFor();
+  await click('stop');
+  await panel.locator('#stop').waitFor({ state: 'hidden', timeout: 2000 });
+  assert.deepEqual(await actions(), []);
+  await feed.locator('nav a').evaluate((link) => { link.href = '/second/'; });
+  await click('connect');
+  await panel.getByText('@second').waitFor();
+  assert.equal(await panel.locator('#includeAuthors').inputValue(), '');
+  await view('history');
+  await panel.getByText('0 attempts · 0 observed on screen').waitFor();
+  await view('run');
+  await feed.evaluate(() => {
+    const first = document.querySelector('article');
+    for (const id of ['ignored', 'last']) {
+      const copy = first.cloneNode(true);
+      copy.querySelector('time').parentNode.href = `/p/${id}/`;
+      if (id === 'ignored') copy.querySelector('img').alt = 'Irrelevant';
+      first.parentNode.append(copy);
+    }
+  });
+  await panel.evaluate((reply) => {
+    chrome.runtime.sendNativeMessage = async (_, data) =>
+      data.description === 'Irrelevant' ? { ...reply, like: false, reason: 'Off topic' } : reply;
+  }, decision);
+  await panel.selectOption('#limit', '3');
+  assert.match(await finish(), /Preview complete/);
+  assert.equal(await panel.locator('#activity li:visible').count(), 2);
+  await click('matchesOnly');
+  assert.equal(await panel.locator('#activity li:visible').count(), 3);
+  await panel.getByText('Off topic').waitFor();
+  assert.deepEqual(await actions(), []);
+  await click('discard');
+  await panel.getByText('Review discarded.').waitFor();
+  await click('connect');
+  await panel.locator('#start:enabled').waitFor();
+  assert.equal(await panel.locator('#reviewCount').textContent(), '');
+
+  const other = await context.newPage();
+  await other.goto('https://www.instagram.com/');
+  await feed.bringToFront();
+  await reset();
+  assert.match(await finish(), /one Instagram tab/);
+  assert.deepEqual(await actions(), []);
+  assert.deepEqual(errors, []);
+  console.log('Passed: preview, scoped actions, replay protection, account change, rollback, drafts, collabs, hidden comments, viewport, multiple tabs, rules, activity export, selected queue, Save, pause/resume and stop.');
+} finally {
+  await context.close();
+  await rm(profile, { recursive: true, force: true });
+}
