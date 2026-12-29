@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { attempts, blocked, csv, excluded, usedToday, withinHours } from './extension/rules.js';
+import { attempts, blocked, csv, excluded, interval, usedToday, withinHours } from './extension/rules.js';
 import { run } from './extension/session.js';
 import { restoreReview, saveReview } from './extension/review.js';
 
@@ -47,6 +47,58 @@ test('CSV escapes formula-like and quoted fields', () => {
   const output = csv([{ time: 0, action: 'comment', comment: '=SUM(1,2)"', author: '-bad' }]);
   assert.ok(output.includes(`"'-bad"`));
   assert.ok(output.endsWith(`"'=SUM(1,2)"""`));
+});
+
+test('like thresholds and creator cooldowns reject only the affected actions', () => {
+  const options = { ...rules, skipLikes: 500, commentDays: 2 };
+  assert.equal(excluded({ ...post, likes: 499 }, options), '');
+  assert.match(excluded({ ...post, likes: 500 }, options), /threshold/);
+  assert.match(excluded({ ...post, likes: null }, options), /unavailable/);
+  const rows = attempts('me', {
+    'me:comment:earlier': { author: 'alice', time: Date.now() - 86400000 },
+    'other:comment:a': { author: 'bob', time: Date.now() },
+  });
+  assert.match(blocked('me', 'comment', post, 'Another question?', options, rows), /cooldown/);
+  assert.equal(blocked('me', 'like', post, '', options, rows), '');
+  assert.equal(blocked('me', 'comment', { ...post, author: 'bob' }, '', options, rows), '');
+  assert.equal(blocked('me', 'comment', post, '', { ...options, commentDays: 1 }, rows), '');
+});
+
+test('optional wait range preserves the minimum and never exceeds the displayed maximum', (t) => {
+  const random = t.mock.method(Math, 'random', () => 0);
+  assert.equal(interval({ gap: 5, extra: 3 }), 5000);
+  random.mock.mockImplementation(() => 0.999999);
+  assert.equal(interval({ gap: 5, extra: 3 }), 8000);
+  assert.equal(interval({ gap: 5 }), 5000);
+});
+
+test('rules-only and ineligible posts never send to a model; preview simulates comment cooldown', async (t) => {
+  const requests = [];
+  globalThis.chrome = {
+    storage: { local: { get: async () => ({}) } },
+    runtime: { sendNativeMessage: async (_, data) => {
+      requests.push(data.provider);
+      return { provider: 'codex', decision: { reason: 'Lighting', like: true, follow: false, comment: 'How did you light that?' } };
+    } },
+  };
+  t.after(() => { delete globalThis.chrome; });
+  const account = { owner: 'me', call: async (_, { seen }) =>
+    ({ post: { ...post, id: String(seen.length), like: true, comment: true } }) };
+  const preview = async (options) => {
+    const results = [];
+    await run(account, { ...rules, limit: 2, ...options }, new AbortController().signal,
+      (_, reason, __, suggestions) => (message) => results.push({ reason, suggestions, message }), () => {});
+    return results;
+  };
+  const local = await preview({ provider: 'rules', like: true, comment: true });
+  assert.deepEqual(local[0].suggestions, ['like']);
+  assert.match(local[1].reason, /Daily like limit/);
+  await preview({ provider: 'codex', like: true, likeCap: 0 });
+  assert.deepEqual(requests, []);
+  const cloud = await preview({ provider: 'codex', comment: true, commentDays: 5 });
+  assert.match(cloud[1].reason, /cooldown/);
+  assert.deepEqual(requests, ['codex']);
+  await assert.rejects(preview({ provider: 'claude', like: true }), /Provider could not be verified/);
 });
 
 test('reservation is released only for a proven non-send', async (t) => {

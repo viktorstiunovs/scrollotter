@@ -46,7 +46,17 @@ section > h2:first-child { margin-top: 0; }
 .caps { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px 16px; }
 .caps label, .times label { display: grid; flex: 1; gap: 4px; min-width: 0; }
 .caps input, .times input { width: 100%; }
-#gap { width: 82px; }
+.row input[type=number] { width: 100px; flex: none; }
+#provider { width: 100%; margin: 6px 0; }
+#providerHint, #providerState, #range { font-size: 13px; }
+#providerState { margin: 3px 0 16px; }
+#openProfile, #apply, #group { width: 100%; margin-top: 12px; }
+#apply { background: var(--action); color: var(--paper); min-height: 44px; }
+#cleanup p, #relationships p { margin-top: 8px; }
+#relationships { margin-top: 18px; }
+#people li { margin-top: 8px; padding-top: 8px; }
+#people label { min-height: 34px; font-weight: 500; }
+#people small { color: var(--muted); }
 #remaining { font-variant-numeric: tabular-nums; gap: 8px; margin: 12px 0; }
 #remaining span { display: flex; justify-content: space-between; gap: 4px; }
 #remaining b { margin: 0; }

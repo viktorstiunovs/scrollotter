@@ -222,7 +222,8 @@ try {
   await panel.evaluate(() => chrome.storage.local.clear());
   await reset();
   await panel.evaluate((reply) => {
-    chrome.runtime.sendNativeMessage = () => new Promise((resolve) => { window.release = () => resolve(reply); });
+    chrome.runtime.sendNativeMessage = async (_, data) => data.probe ? { ready: true }
+      : new Promise((resolve) => { window.release = () => resolve(reply); });
   }, decision);
   await click('start');
   await panel.waitForFunction(() => window.release, null, { polling: 50 });
@@ -333,7 +334,11 @@ try {
   await click('save');
   await panel.evaluate((reply) => {
     window.modelCalls = 0;
-    chrome.runtime.sendNativeMessage = async () => { window.modelCalls++; return reply; };
+    chrome.runtime.sendNativeMessage = async (_, data) => {
+      if (data.probe) return { ready: true };
+      window.modelCalls++;
+      return reply;
+    };
   }, decision);
   assert.match(await finish(), /Preview complete/);
   assert.match(await panel.locator('#activity').innerText(), /Excluded phrase/);
@@ -399,7 +404,11 @@ try {
   await panel.locator('#activity [value="follow"]').uncheck();
   await panel.evaluate((reply) => {
     window.modelCalls = 0;
-    chrome.runtime.sendNativeMessage = async () => { window.modelCalls++; return reply; };
+    chrome.runtime.sendNativeMessage = async (_, data) => {
+      if (data.probe) return { ready: true };
+      window.modelCalls++;
+      return reply;
+    };
   }, decision);
   await click('selected');
   await feed.waitForFunction(() => window.actions.includes('Save'));
@@ -474,6 +483,148 @@ try {
   await panel.locator('#start:enabled').waitFor();
   assert.equal(await panel.locator('#reviewCount').textContent(), '');
 
+  await feed.reload();
+  await click('connect');
+  await panel.locator('#start:enabled').waitFor();
+  await panel.evaluate(() => {
+    window.calls = [];
+    chrome.runtime.sendNativeMessage = async (_, data) => {
+      if (data.probe) return data.provider === 'claude' ? { error: 'Sign in to Claude Code.' } : { ready: true };
+      window.calls.push(data.provider);
+      return { provider: 'codex', decision: { reason: 'Lighting', like: true, follow: false, comment: '' } };
+    };
+  });
+  await panel.selectOption('#provider', 'claude');
+  await panel.getByText('Sign in to Claude Code.').waitFor();
+  await panel.selectOption('#provider', 'codex');
+  await panel.getByText('Signed in on this Mac').waitFor();
+  await panel.selectOption('#limit', '1');
+  await view('rules');
+  await panel.fill('#includeAuthors', 'creator');
+  await panel.fill('#skipLikes', '1200');
+  await panel.fill('#extra', '4');
+  await panel.fill('#gap', '2');
+  assert.match(await panel.locator('#range').innerText(), /2 to 6/);
+  await click('saveRules');
+  await panel.locator('#run').waitFor();
+  await feed.locator('[role=button]').evaluate((el) => el.insertAdjacentHTML('afterend', '<span id="likes">1,200 likes</span>'));
+  assert.match(await finish(), /Preview complete/);
+  assert.match(await panel.locator('#activity').innerText(), /like threshold/);
+  await view('run');
+  await feed.locator('#likes').evaluate((el) => { el.textContent = '1.1K likes'; });
+  await finish();
+  assert.match(await panel.locator('#activity').innerText(), /Exact like count unavailable/);
+  assert.deepEqual(await panel.evaluate(() => window.calls), []);
+  await view('run');
+  await feed.locator('#likes').evaluate((el) => { el.textContent = '1,100 likes'; });
+  await panel.selectOption('#provider', 'rules');
+  await panel.check('#like');
+  await finish();
+  assert.match(await panel.locator('#activity').innerText(), /Matched your audience rules/);
+  assert.deepEqual(await panel.evaluate(() => window.calls), []);
+  await feed.locator('#likes').evaluate((el) => { el.textContent = '1,201 likes'; });
+  await finish('selected');
+  assert.deepEqual(await actions(), []);
+  await click('connect');
+  await panel.locator('#start:enabled').waitFor();
+  assert.equal(await panel.inputValue('#provider'), 'rules');
+  await screenshot('rules-only');
+  await panel.selectOption('#provider', 'codex');
+  await feed.locator('#likes').evaluate((el) => { el.textContent = '100 likes'; });
+  await finish();
+  assert.deepEqual(await panel.evaluate(() => window.calls), ['codex']);
+  await view('run');
+  await panel.evaluate(() => chrome.storage.local.clear());
+  await context.route('https://www.instagram.com/owner/', (route) => route.fulfill({
+    contentType: 'text/html', body: `
+    <main><header><a href="/accounts/edit/">Edit profile</a>
+    <a href="/owner/followers/">2 followers</a><a href="/owner/following/">2 following</a></header></main>
+    <script>
+      window.actions = [];
+      const users = { followers: ['mutual', 'fan'], following: ['mutual', 'outgoing'] };
+      document.querySelectorAll('header a[href^="/owner/"]').forEach((a) => a.onclick = (event) => {
+        event.preventDefault();
+        const kind = a.pathname.split('/')[2];
+        const modal = document.createElement('div');
+        modal.setAttribute('role','dialog');
+        modal.innerHTML = '<h2>' + kind + '</h2><button aria-label="Close">Close</button>';
+        modal.querySelector('button').onclick = () => modal.remove();
+        for (const name of users[kind]) {
+          const row = document.createElement('div');
+          row.innerHTML = '<a href="/' + name + '/">' + name + '</a><button>' +
+            (users.following.includes(name) ? 'Following' : 'Follow Back') + '</button>';
+          const button = row.querySelector('button');
+          button.onclick = () => {
+            if (button.textContent === 'Follow Back') {
+              actions.push('follow:' + name);
+              button.textContent = 'Following';
+            } else {
+              const ask = document.createElement('div');
+              ask.setAttribute('role','dialog');
+              ask.innerHTML = '<p>Unfollow @' + (window.wrong || name) + '?</p><button>Unfollow</button>';
+              ask.querySelector('button').onclick = () => {
+                actions.push('unfollow:' + name);
+                button.textContent = 'Follow';
+                ask.remove();
+              };
+              document.body.append(ask);
+            }
+          };
+          modal.append(row);
+        }
+        document.body.append(modal);
+      });
+    </script>`,
+  }));
+  await click('openProfile');
+  await feed.waitForURL('https://www.instagram.com/owner/');
+  await click('connect');
+  await panel.locator('#cleanup').waitFor();
+  await view('rules');
+  await panel.fill('#gap', '2');
+  await click('saveRules');
+  await panel.locator('#cleanup').waitFor();
+  await feed.evaluate(() => { users.followers.push('extra'); });
+  assert.match(await finish(), /totals do not match/);
+  assert.deepEqual(await actions(), []);
+  await feed.reload();
+  await click('connect');
+  await panel.locator('#cleanup').waitFor();
+  assert.match(await finish(), /Comparison complete/);
+  assert.equal(await panel.locator('#people').innerText(), '@outgoing');
+  assert.ok(await panel.isDisabled('#apply'));
+  await click('chooseAll');
+  await feed.evaluate(() => { users.followers[1] = 'outgoing'; });
+  assert.match(await finish('apply'), /Relationships changed/);
+  assert.deepEqual(await actions(), []);
+  await feed.reload();
+  await click('connect');
+  await panel.locator('#cleanup').waitFor();
+  await finish();
+  await panel.selectOption('#group', 'mutual');
+  assert.equal(await panel.locator('#people').innerText(), '@mutual');
+  assert.ok(await panel.isHidden('#apply'));
+  await panel.selectOption('#group', 'follow');
+  assert.equal(await panel.locator('#people').innerText(), '@fan');
+  await click('chooseAll');
+  await screenshot('cleanup');
+  assert.match(await finish('apply'), /Completed 1/);
+  assert.deepEqual(await actions(), ['follow:fan']);
+  await finish();
+  await panel.selectOption('#group', 'unfollow');
+  await click('chooseAll');
+  assert.match(await finish('apply'), /Completed 1/);
+  assert.deepEqual(await actions(), ['follow:fan', 'unfollow:outgoing']);
+  await view('history');
+  await panel.getByText('2 attempts · 2 observed on screen').waitFor();
+  await view('run');
+  await feed.evaluate(() => { users.following[1] = 'different'; window.wrong = 'unsafe'; });
+  await finish();
+  await click('chooseAll');
+  assert.match(await finish('apply'), /Cannot verify the unfollow prompt/);
+  assert.deepEqual(await actions(), ['follow:fan', 'unfollow:outgoing']);
+  assert.deepEqual(await panel.evaluate(() => window.calls), ['codex']);
+  await feed.goto('https://www.instagram.com/');
   const other = await context.newPage();
   await other.goto('https://www.instagram.com/');
   await feed.bringToFront();
@@ -481,7 +632,7 @@ try {
   assert.match(await finish(), /one Instagram tab/);
   assert.deepEqual(await actions(), []);
   assert.deepEqual(errors, []);
-  console.log('Passed: preview, scoped actions, replay protection, account change, rollback, drafts, collabs, hidden comments, viewport, multiple tabs, rules, activity export, selected queue, Save, pause/resume and stop.');
+  console.log('Passed: feed and action protections, AI selection, rules only, like limits, review recovery, activity export, pause/stop, relationship changes, follow-back and unfollow.');
 } finally {
   await context.close();
   await rm(profile, { recursive: true, force: true });

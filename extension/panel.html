@@ -40,10 +40,20 @@
       <form novalidate hidden>
         <fieldset id="settings">
           <section id="run">
-            <label for="interests">What should catch your eye?</label>
+            <div id="feedOptions">
+            <label for="provider">Decision maker</label>
+            <select id="provider">
+              <option value="apple">Apple Intelligence · on device</option>
+              <option value="rules">Rules only · no AI</option>
+              <option value="codex">ChatGPT · Codex CLI</option>
+              <option value="claude">Claude · Claude Code</option>
+            </select>
+            <p id="providerHint"></p>
+            <p id="providerState" role="status"></p>
+            <label for="interests">AI engagement instructions</label>
             <textarea id="interests" maxlength="500" required rows="4" placeholder="Topics, creators and how you want to sound">Independent filmmaking, animation and behind-the-scenes craft. Be curious and conversational. Skip promotions.</textarea>
             <fieldset class="actions">
-              <legend>Let AI choose when to</legend>
+              <legend>Allowed actions</legend>
               <label><input id="like" type="checkbox" checked> Like</label>
               <label><input id="comment" type="checkbox" checked> Comment</label>
               <label><input id="follow" type="checkbox" checked> Follow</label>
@@ -57,6 +67,12 @@
             </div>
             <label class="mode"><input id="live" type="checkbox"> Run live on Instagram</label>
             <p id="explain"></p>
+            </div>
+            <div id="cleanup" hidden>
+              <h2>Profile cleanup</h2>
+              <p id="totals"></p>
+              <p>Compare both lists before choosing anyone. This opens and scrolls the lists without AI.</p>
+            </div>
           </section>
           <section id="rules" hidden>
             <h2>Daily limits</h2>
@@ -66,11 +82,17 @@
               <label>Comments<input type="number" id="commentCap" required min="0" max="100" value="5"></label>
               <label>Follows<input type="number" id="followCap" required min="0" max="100" value="5"></label>
               <label>Saves<input type="number" id="saveCap" required min="0" max="100" value="10"></label>
+              <label>Unfollows<input type="number" id="unfollowCap" required min="0" max="100" value="5"></label>
             </div>
             <div class="row">
               <label for="gap">Minimum gap (seconds)</label>
               <input id="gap" type="number" min="2" max="3600" value="10" required>
             </div>
+            <div class="row">
+              <label for="extra">Extra wait, up to (seconds)</label>
+              <input id="extra" type="number" min="0" max="3600" value="0" required>
+            </div>
+            <p id="range"></p>
             <h2>Working hours</h2>
             <p>Local time. Set the same start and end for all day.</p>
             <div class="times">
@@ -78,6 +100,15 @@
               <label>Until<input type="time" id="until" required value="00:00"></label>
             </div>
             <h2>Audience</h2>
+            <div class="row">
+              <label for="skipLikes">Skip posts at this many likes</label>
+              <input id="skipLikes" type="number" min="0" max="1000000000" value="0" required>
+            </div>
+            <div class="row">
+              <label for="commentDays">Days between comments per creator</label>
+              <input id="commentDays" type="number" min="0" max="365" value="0" required>
+            </div>
+            <p>Zero turns each rule off. With a like limit, hidden or rounded counts are skipped.</p>
             <p>Separate handles or phrases with commas or new lines. Exclusions always win.</p>
             <label for="includeAuthors">Only these creators</label>
             <textarea id="includeAuthors" rows="2" maxlength="4000" placeholder="All creators"></textarea>
@@ -106,6 +137,22 @@
         </div>
       </form>
       <p role="status" id="status"></p>
+      <section id="relationships" hidden>
+        <label for="group">Relationship</label>
+        <select id="group">
+          <option value="unfollow">Not following you back</option>
+          <option value="follow">Followers you don’t follow</option>
+          <option value="mutual">Mutual follows</option>
+        </select>
+        <p id="groupInfo"></p>
+        <div class="selection" id="choosePeople">
+          <button type="button" id="chooseAll">Select up to limit</button>
+          <button type="button" id="chooseNone">None</button>
+        </div>
+        <ul id="people"></ul>
+        <button type="button" id="apply" disabled></button>
+      </section>
+      <button id="openProfile" type="button" hidden>Open my profile for cleanup</button>
       <section id="results" hidden>
         <p id="empty">Preview your feed to review suggestions here.</p>
         <div id="queue" hidden>
@@ -133,7 +180,8 @@
           <label for="filter">Activity</label>
           <select id="filter">
             <option value="">All actions</option><option value="like">Likes</option>
-            <option value="comment">Comments</option><option value="follow">Follows</option>
+              <option value="comment">Comments</option><option value="follow">Follows</option>
+              <option value="unfollow">Unfollows</option>
             <option value="save">Saves</option><option value="uncertain">Unconfirmed</option>
           </select>
         </div>

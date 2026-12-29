@@ -2,6 +2,8 @@ import Foundation
 import FoundationModels
 
 struct Post: Decodable {
+    let provider: String?
+    let probe: Bool?
     let interests: String
     let caption: String
     let description: String
@@ -42,10 +44,23 @@ struct Assistant {
         let response: Data
         do {
             let post = try JSONDecoder().decode(Post.self, from: input.readData(ofLength: Int(size)))
-            guard SystemLanguageModel.default.isAvailable else {
-                return send(Data(#"{"error":"Enable Apple Intelligence in System Settings and wait for its model to finish downloading."}"#.utf8))
+            let provider = post.provider ?? "apple"
+            if provider != "apple" {
+                let cli = try Subscription(provider)
+                if post.probe == true {
+                    response = ready
+                } else {
+                    let decision = try JSONSerialization.jsonObject(with: cli.decide(post))
+                    response = try JSONSerialization.data(withJSONObject: ["provider": provider, "decision": decision])
+                }
+            } else {
+                guard SystemLanguageModel.default.isAvailable else {
+                    return send(Data(#"{"error":"Apple Intelligence unavailable. Check System Settings and the model download, or choose another provider."}"#.utf8))
+                }
+                response = post.probe == true ? ready : try await decide(post)
             }
-            response = try await decide(post)
+        } catch let failure as ProviderError {
+            response = try! JSONEncoder().encode(["error": failure.message])
         } catch LanguageModelSession.GenerationError.guardrailViolation {
             response = Data(#"{"like":false,"follow":false,"comment":"","reason":"Skipped by Apple Intelligence."}"#.utf8)
         } catch {
@@ -53,6 +68,8 @@ struct Assistant {
         }
         send(response)
     }
+
+    static let ready = Data(#"{"ready":true}"#.utf8)
 
     static func send(_ data: Data) {
         var size = UInt32(data.count)

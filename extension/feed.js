@@ -169,8 +169,16 @@ export function feed(command, args) {
       if (caption) break;
     }
     const description = media?.alt || '';
+    // Only exact post counts. Rounded values, views and "N others" are not totals.
+    const totals = new Set();
+    for (const el of all(article, 'a, span, [aria-label]')) {
+      if (!before(like, el) || (firstRow && !before(el, firstRow)) || !shown(el) || el.contains(firstRow)) continue;
+      const label = el.getAttribute('aria-label') || text(el);
+      const match = label.trim().match(/^(\d{1,3}(?:,\d{3})+|\d+)\s+likes?$/i);
+      if (match) totals.add(Number(match[1].replaceAll(',', '')));
+    }
     const post = {
-      id, author, caption, description,
+      id, author, caption, description, likes: only([...totals]),
       published: links.find((a) => path(a).replace(/\/$/, '').endsWith(`/${id}`) && a.querySelector('time[datetime]'))?.querySelector('time[datetime]').dateTime || '',
       like: Boolean(enabled(like) && heart.label === 'Like'),
       save: Boolean(enabled(save) && bookmark.label === 'Save'),
@@ -237,6 +245,9 @@ export function feed(command, args) {
   }
   if (changed) {
     return error('Post content changed during analysis. Check the feed.');
+  }
+  if (args.skipLikes && (!Number.isSafeInteger(post.likes) || post.likes >= args.skipLikes)) {
+    return error('The like count changed or is hidden. Check the post before continuing.');
   }
   if (command === 'draft' && post.comment) {
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;

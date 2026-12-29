@@ -6,7 +6,7 @@ support="$HOME/Library/Application Support"
 bin="$support/Social Snoot/Instagram"
 hosts="$support/Google/Chrome/NativeMessagingHosts"
 mkdir -p "$bin" "$hosts"
-swiftc -parse-as-library -target "$(uname -m)-apple-macos26.0" Assistant.swift -o "$bin/assistant.new"
+swiftc -parse-as-library -target "$(uname -m)-apple-macos26.0" Assistant.swift Subscription.swift -o "$bin/assistant.new"
 mv "$bin/assistant.new" "$bin/assistant"
 cat > "$hosts/net.socialsnoot.instagram.json" <<EOF
 {

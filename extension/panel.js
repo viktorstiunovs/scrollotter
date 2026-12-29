@@ -1,6 +1,7 @@
-import { connect, run, testAI } from './session.js';
-import { actions, attempts, csv, handles, usedToday, validComment } from './rules.js';
+import { checkProvider, connect, run, testAI } from './session.js';
+import { actions, activityTypes, attempts, csv, handles, usedToday, validComment } from './rules.js';
 import { discardReview, lifetime, restoreReview, saveReview } from './review.js';
+import { cleanup } from './cleanup.js';
 
 const byId = (id) => document.getElementById(id);
 const form = document.querySelector('form');
@@ -8,6 +9,7 @@ const activity = byId('activity');
 const start = byId('start');
 const stop = byId('stop');
 const live = byId('live');
+const provider = byId('provider');
 const reconnect = byId('connect');
 const current = await chrome.windows.getCurrent();
 const fields = [...form.querySelectorAll('input:not(#live), select, textarea')];
@@ -21,6 +23,7 @@ let history = [];
 let connection;
 let attachment = 0;
 let session;
+let groups;
 
 function status(message, error = false) {
   byId('status').classList.toggle('error', error);
@@ -28,11 +31,53 @@ function status(message, error = false) {
 }
 
 function mode() {
-  start.textContent = live.checked ? 'Start live session' : 'Preview feed';
+  start.textContent = connection?.cleanup ? 'Compare followers and following' : live.checked ? 'Start live session' : 'Preview feed';
   byId('explain').textContent = live.checked
     ? 'Selected actions happen automatically from this account, including public comments if enabled.'
-    : 'Preview only. AI reads captions and image descriptions on this Mac.';
+    : 'Preview only. Review suggestions before any Instagram actions.';
 }
+
+function showRange() {
+  const { gap, extra } = settings();
+  byId('range').textContent = extra ? `Each wait varies from ${gap} to ${gap + extra} seconds.` : `Fixed minimum of ${gap} seconds.`;
+}
+byId('gap').oninput = byId('extra').oninput = showRange;
+
+let probe = 0;
+async function providerChanged() {
+  const token = ++probe;
+  const value = provider.value;
+  const local = value === 'rules';
+  const label = provider.selectedOptions[0].textContent.split(' · ')[0];
+  byId('interests').hidden = byId('interests').disabled = local;
+  document.querySelector('[for=interests]').hidden = local;
+  for (const action of ['follow', 'comment']) {
+    byId(action).disabled = byId(action).parentElement.hidden = local;
+  }
+  byId('testAI').hidden = byId('aiResult').hidden = local;
+  byId('testAI').textContent = `Test ${label}`;
+  byId('aiResult').textContent = 'Uses a sample caption. No Instagram actions.';
+  byId('providerHint').textContent = local
+    ? 'Choose creators or phrases in Rules. Matches can be liked or saved without a model.'
+    : value === 'apple' ? 'Your instructions and post text stay on this Mac.'
+      : `Sends your instructions, captions and image descriptions to ${label}. Uses your subscription allowance.`;
+  const state = byId('providerState');
+  state.classList.remove('error');
+  state.textContent = local ? '' : 'Checking availability…';
+  try {
+    await checkProvider(value);
+    if (token === probe && !local) state.textContent = value === 'apple' ? 'Available' : 'Signed in on this Mac';
+  } catch (error) {
+    if (token !== probe) return;
+    state.textContent = error.message;
+    state.classList.add('error');
+  }
+}
+provider.onchange = () => {
+  live.checked = false;
+  mode();
+  providerChanged();
+};
 
 function element(tag, value) {
   const el = document.createElement(tag);
@@ -80,7 +125,7 @@ function showQueue() {
   byId('matches').textContent = `${queue.length} ${queue.length === 1 ? 'match' : 'matches'} · ${activity.childElementCount} checked`;
   byId('results').classList.toggle('onlyMatches', visible && byId('matchesOnly').checked);
   for (const box of activity.querySelectorAll('input')) {
-    box.disabled = !byId(box.value).checked;
+    box.disabled = !byId(box.value).checked || byId(box.value).disabled;
     if (box.disabled) box.checked = false;
   }
   for (const button of activity.querySelectorAll('.inspect')) button.disabled = !connection || !!session;
@@ -193,7 +238,7 @@ function selectedPosts() {
 function settings() {
   return Object.fromEntries(fields.map((input) => {
     if (input.type === 'checkbox') return [input.id, input.checked];
-    if (input.type === 'number' || input.tagName === 'SELECT') return [input.id, Number(input.value)];
+    if (input.type === 'number' || (input.tagName === 'SELECT' && input !== provider)) return [input.id, Number(input.value)];
     return [input.id, input.value.trim()];
   }));
 }
@@ -207,6 +252,8 @@ function show(name, keepStatus = false) {
   }
   start.hidden = name !== 'run';
   form.hidden = name !== 'run' && name !== 'rules';
+  byId('relationships').hidden = !groups || name !== 'run' || !connection?.cleanup;
+  byId('openProfile').hidden = name !== 'run' || !connection || !!session;
   if (name === 'results') showQueue();
   if (name !== 'run') live.checked = false;
   mode();
@@ -221,7 +268,16 @@ function validate() {
     return;
   }
   const values = settings();
-  if (!values.interests || !actions.some((name) => values[name])) {
+  if (!connection?.cleanup && values.provider === 'rules') {
+    if (!values.like && !values.save) {
+      show('run');
+      return status('Choose Like or Save for rules-only matching.', true);
+    }
+    if (!handles(values.includeAuthors).length && !values.includeWords.trim()) {
+      show('rules');
+      return status('Add a creator or matching phrase for rules-only mode.', true);
+    }
+  } else if (!connection?.cleanup && (!values.interests || !actions.some((name) => values[name]))) {
     show('run');
     return status('Enter your interests and choose at least one action.', true);
   }
@@ -239,7 +295,7 @@ function filteredHistory() {
 
 function drawHistory() {
   const rules = settings();
-  byId('remaining').replaceChildren(...actions.map((action) => {
+  byId('remaining').replaceChildren(...activityTypes.map((action) => {
     const line = element('span', `${action[0].toUpperCase()}${action.slice(1)}s`);
     const cap = rules[`${action}Cap`];
     line.append(element('b', `${Math.max(0, cap - usedToday(history, action))} / ${cap}`));
@@ -281,6 +337,7 @@ byId('saveRules').onclick = async () => {
   if (!values || !connection) return;
   try {
     await chrome.storage.local.set({ [`settings:${connection.owner}`]: values });
+    if (connection?.cleanup) groups = null;
     show('run');
     status('Settings saved for this account.');
   } catch (error) {
@@ -291,6 +348,7 @@ byId('saveRules').onclick = async () => {
 async function attach() {
   const token = ++attachment;
   connection = null;
+  groups = null;
   history = [];
   byId('log').replaceChildren();
   byId('remaining').replaceChildren();
@@ -313,7 +371,7 @@ async function attach() {
     const account = await connect();
     const key = `settings:${account.owner}`;
     const [stored, review] = await Promise.all([
-      chrome.storage.local.get([key, 'settings']), restoreReview(account),
+      chrome.storage.local.get([key, 'settings']), account.cleanup ? null : restoreReview(account),
     ]);
     // The active tab or account can change while recovering the saved review.
     const currentAccount = await account.call('account');
@@ -325,15 +383,30 @@ async function attach() {
       if (values[input.id] === undefined) continue;
       input[input.type === 'checkbox' ? 'checked' : 'value'] = values[input.id];
     }
-    connection = account;
+    connection = { ...account, ...currentAccount };
+    const onProfile = !!account.cleanup;
+    byId('feedOptions').hidden = byId('checks').hidden = onProfile;
+    byId('cleanup').hidden = !onProfile;
+    byId('interests').disabled = onProfile;
+    nav[0].textContent = onProfile ? 'Cleanup' : 'Session';
+    nav[1].hidden = onProfile;
+    byId('openProfile').textContent = onProfile ? 'Return to Home feed' : 'Open my profile for cleanup';
+    byId('openProfile').hidden = false;
+    mode();
+    showRange();
     byId('account').textContent = `@${connection.owner}`;
     const { readable, loaded, counts, sources } = currentAccount;
-    byId('readiness').textContent = `${readable} of ${loaded} loaded ${loaded === 1 ? 'post' : 'posts'} readable`;
-    const available = readable
-      ? `Available before filters: ${actions.map((action) => `${counts[action]} ${action}`).join(' · ')}. Reconnect to refresh.`
-      : 'Wait for posts to load. Check that captions, post links and controls are visible, then reconnect.';
-    byId('controls').textContent = `Account identified by ${sources.join(' and ')}. ${available}`;
-    byId('checks').open = !readable;
+    if (onProfile) {
+      byId('totals').textContent = `${counts.followers} ${counts.followers === 1 ? 'follower' : 'followers'} · ${counts.following} following`;
+    } else {
+      providerChanged();
+      byId('readiness').textContent = `${readable} of ${loaded} loaded ${loaded === 1 ? 'post' : 'posts'} readable`;
+      const available = readable
+        ? `Available before filters: ${actions.map((action) => `${counts[action]} ${action}`).join(' · ')}. Reconnect to refresh.`
+        : 'Wait for posts to load. Check that captions, post links and controls are visible, then reconnect.';
+      byId('controls').textContent = `Account identified by ${sources.join(' and ')}. ${available}`;
+      byId('checks').open = !readable;
+    }
     document.querySelector('nav').hidden = form.hidden = false;
     for (const button of nav) button.disabled = false;
     byId('settings').disabled = start.disabled = false;
@@ -349,6 +422,7 @@ async function attach() {
     if (token !== attachment) return;
     byId('account').textContent = 'Not connected';
     byId('setup').hidden = false;
+    byId('checks').hidden = false;
     byId('checks').open = true;
     status(error.message, true);
   } finally {
@@ -357,14 +431,16 @@ async function attach() {
 }
 
 byId('testAI').onclick = async () => {
+  const token = probe;
   const out = byId('aiResult');
   byId('testAI').disabled = true;
   out.textContent = 'Reading a sample filmmaking caption…';
   try {
-    const reason = await testAI();
-    out.textContent = `Local AI is ready. Sample result: ${reason}`;
+    const reason = await testAI(provider.value);
+    const name = provider.value === 'apple' ? 'Local AI' : provider.selectedOptions[0].textContent;
+    if (token === probe) out.textContent = `${name} is ready. Sample result: ${reason}`;
   } catch (error) {
-    out.textContent = error.message;
+    if (token === probe) out.textContent = error.message;
   } finally {
     byId('testAI').disabled = false;
   }
@@ -382,6 +458,14 @@ byId('openFeed').onclick = async () => {
   }
 };
 
+byId('openProfile').onclick = async () => {
+  if (!connection || session) return;
+  const { owner, tabId, cleanup } = connection;
+  disconnect();
+  await chrome.tabs.update(tabId, { url: `https://www.instagram.com/${cleanup ? '' : `${owner}/`}` });
+  status('Select Reconnect once the page has loaded.');
+};
+
 function cancel() {
   session?.abort();
   if (session) {
@@ -394,6 +478,9 @@ function disconnect() {
   attachment++;
   cancel();
   connection = null;
+  groups = null;
+  byId('people').replaceChildren();
+  byId('checks').hidden = false;
   for (const button of nav) button.disabled = true;
   byId('settings').disabled = true;
   clearQueue();
@@ -431,8 +518,12 @@ reconnect.onclick = attach;
 chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
   if (windowId === current.id && tabId !== connection?.tabId) disconnect();
 });
-chrome.tabs.onUpdated.addListener((id, change) => {
+chrome.tabs.onUpdated.addListener((id, change, tab) => {
   if (!connection) return;
+  // Instagram may use same-document navigation for a list. The session is
+  // pinned to the original document ID and verifies the owner on every step.
+  if (id === connection.tabId && connection.cleanup && session &&
+      ['followers/', 'following/', ''].some((path) => tab.url === `https://www.instagram.com/${connection.owner}/${path}`)) return;
   if (id === connection.tabId ? change.status === 'loading' : change.url?.startsWith('https://www.instagram.com/')) {
     disconnect();
   }
@@ -441,10 +532,93 @@ window.addEventListener('pagehide', cancel);
 
 form.onsubmit = (event) => {
   event.preventDefault();
-  if (view === 'run') begin(false);
+  if (view === 'run' && connection?.cleanup) manage();
+  else if (view === 'run') begin(false);
   else if (view === 'rules') byId('saveRules').click();
 };
 byId('selected').onclick = () => begin(true);
+
+const group = byId('group');
+const people = byId('people');
+const chosen = () => [...people.querySelectorAll('input:checked')].map((box) => box.value);
+
+function updateSelection() {
+  const count = chosen().length;
+  byId('apply').disabled = !count || count > groups.remaining[group.value];
+  byId('apply').textContent = `${group.value === 'follow' ? 'Follow back' : 'Unfollow'} ${count} selected live`;
+}
+
+function displayGroup() {
+  const action = group.value;
+  const list = groups[action];
+  const mutual = action === 'mutual';
+  byId('apply').hidden = byId('choosePeople').hidden = mutual;
+  byId('groupInfo').textContent = `${list.length} ${list.length === 1 ? 'account' : 'accounts'}` +
+    (mutual ? '' : ` · ${groups.remaining[action]} actions left today`);
+  people.replaceChildren(...list.map(({ author, reason }) => {
+    const li = element('li', '');
+    const label = element(mutual ? 'span' : 'label', `@${author}`);
+    if (!mutual) {
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.value = author;
+      box.disabled = !!reason;
+      label.prepend(box);
+      if (reason) label.append(element('small', reason));
+    }
+    li.append(label);
+    return li;
+  }));
+  updateSelection();
+}
+group.onchange = displayGroup;
+people.onchange = updateSelection;
+byId('chooseAll').onclick = byId('chooseNone').onclick = (event) => {
+  let left = event.target.id === 'chooseAll' ? groups.remaining[group.value] : 0;
+  for (const box of people.querySelectorAll('input:enabled')) box.checked = left-- > 0;
+  updateSelection();
+};
+byId('apply').onclick = () => manage({ action: group.value, names: chosen() });
+
+async function manage(selection) {
+  if (session || !connection?.cleanup) return;
+  const options = validate();
+  if (!options) return;
+  const account = connection;
+  session = new AbortController();
+  paused = false;
+  groups = null;
+  people.replaceChildren();
+  byId('settings').hidden = start.hidden = reconnect.disabled = true;
+  byId('openProfile').hidden = byId('relationships').hidden = true;
+  byId('pause').textContent = 'Pause';
+  stop.hidden = stop.disabled = byId('pause').hidden = false;
+  for (const button of nav) button.disabled = true;
+  stop.focus();
+  try {
+    await navigator.locks.request('feed-session', { ifAvailable: true }, async (lock) => {
+      if (!lock) throw new Error('Another window is running a session.');
+      const result = await cleanup(account, options, session.signal, status, () => paused, selection);
+      if (selection) return status(result);
+      const rows = attempts(account.owner, await chrome.storage.local.get(null));
+      session.signal.throwIfAborted();
+      groups = { ...result, remaining: {
+        follow: Math.max(0, options.followCap - usedToday(rows, 'follow')),
+        unfollow: Math.max(0, options.unfollowCap - usedToday(rows, 'unfollow')),
+      } };
+      displayGroup();
+      status('Comparison complete. Select accounts to change.');
+    });
+  } catch (error) {
+    status(session.signal.aborted ? 'Stopped. Check Instagram and close any open list.' : error.message, true);
+  } finally {
+    session = null;
+    stop.hidden = byId('pause').hidden = true;
+    byId('settings').hidden = reconnect.disabled = false;
+    for (const button of nav) button.disabled = !connection;
+    if (connection) show('run', true);
+  }
+}
 
 async function begin(reviewed) {
   if (!connection || session) return;

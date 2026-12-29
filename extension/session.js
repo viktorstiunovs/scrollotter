@@ -1,5 +1,6 @@
 import { feed } from './feed.js';
-import { attemptKey, attempts, blocked, excluded, validComment, withinHours } from './rules.js';
+import { profile } from './profile.js';
+import { actions as feedActions, attemptKey, attempts, blocked, excluded, interval, validComment, withinHours } from './rules.js';
 
 export async function connect() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -7,9 +8,10 @@ export async function connect() {
     throw new Error('Open the Instagram home feed, then select Reconnect.');
   }
   const target = { tabId: tab.id };
+  const func = new URL(tab.url).pathname === '/' ? feed : profile;
   async function call(command, args = {}) {
     for (let attempt = 0; ; attempt++) {
-      const [frame] = await chrome.scripting.executeScript({ target, func: feed, args: [command, args] });
+      const [frame] = await chrome.scripting.executeScript({ target, func, args: [command, args] });
       if (!frame?.result) throw new Error('Feed unavailable. Reload Instagram and reconnect.');
       target.documentIds = [frame.documentId];
       const result = frame.result;
@@ -32,48 +34,65 @@ export function select(post, decision, options) {
   const { like, follow, comment, reason } = decision;
   if (typeof like !== 'boolean' || typeof follow !== 'boolean' ||
       typeof comment !== 'string' || typeof reason !== 'string') {
-    throw new Error('Invalid response from local AI. Check the installation.');
+    throw new Error('Invalid AI decision. Test the selected provider.');
   }
   // The model can produce a draft even on a negative relevance verdict.
   if (!like) return [];
   const actions = [];
   if (options.like && post.like) actions.push('like');
   if (options.save && post.save) actions.push('save');
-  if (options.follow && post.follow && follow) actions.push('follow');
-  if (options.comment && post.comment && post.caption && validComment(comment)) {
+  if (options.provider !== 'rules' && options.follow && post.follow && follow) actions.push('follow');
+  if (options.provider !== 'rules' && options.comment && post.comment && post.caption && validComment(comment)) {
     actions.push('comment');
   }
   return actions;
 }
 
-async function analyze(post, interests, signal) {
+export async function checkProvider(provider) {
+  if (provider === 'rules') return;
+  const result = await chrome.runtime.sendNativeMessage('net.socialsnoot.instagram', {
+    provider, probe: true, interests: '', caption: '', description: '',
+  }).catch(() => null);
+  if (!result?.ready) throw new Error(result?.error || 'Run install.command to update the assistant, then reconnect.');
+}
+
+async function analyze(post, interests, signal, provider = 'apple') {
+  if (provider === 'rules') {
+    return { reason: 'Matched your audience rules.', like: true, follow: false, comment: '' };
+  }
   if (!post.caption && !post.description) {
     return { reason: 'No caption or image description.', like: false, follow: false, comment: '' };
   }
   const request = chrome.runtime.sendNativeMessage('net.socialsnoot.instagram', {
-    interests, caption: post.caption.slice(0, 900), description: post.description.slice(0, 400),
+    provider, interests, caption: post.caption.slice(0, 900), description: post.description.slice(0, 400),
   }).catch(() => {
     throw new Error('Local AI unavailable. Run install.command in the assistant folder, then retry.');
   });
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(provider === 'apple' ? 30000 : 70000)]);
   const interrupted = new Promise((_, reject) => {
-    deadline.onabort = () => reject(new Error('Local AI timed out. Check Apple Intelligence and retry.'));
+    deadline.onabort = () => reject(new Error('AI timed out. Test your selected provider.'));
   });
   try {
     const result = await Promise.race([request, interrupted]);
     if (result.error) throw new Error(result.error);
+    if (provider !== 'apple') {
+      if (result.provider !== provider || !result.decision) {
+        throw new Error('Provider could not be verified. Update the helper with install.command.');
+      }
+      return result.decision;
+    }
     return result;
   } finally {
     deadline.onabort = null;
   }
 }
 
-export async function testAI() {
+export async function testAI(provider) {
   const sample = {
     caption: 'We lit this short film with one desk lamp and a foam board reflector.',
     description: 'A desk lamp beside a small film set.',
   };
-  const decision = await analyze(sample, 'Low-budget filmmaking and practical lighting.', new AbortController().signal);
+  const decision = await analyze(sample, 'Low-budget filmmaking and practical lighting.', new AbortController().signal, provider);
   select(sample, decision, {});
   return decision.reason;
 }
@@ -93,15 +112,10 @@ function delay(ms, signal) {
   });
 }
 
-export async function run(connection, options, signal, report, status, paused = () => false) {
+export function controls(connection, options, signal, status, paused) {
   const { owner, call } = connection;
-  const seen = [];
-  const creators = new Set();
-  const queue = options.queue;
-  const limit = queue?.length ?? options.limit;
-  let rows;
-  let waits = 0;
-  const ready = async (beforeAction = false) => {
+  const ready = async (rows) => {
+    const due = rows?.length ? rows[0].time + interval(options) : 0;
     while (true) {
       signal.throwIfAborted();
       if (paused()) {
@@ -110,7 +124,7 @@ export async function run(connection, options, signal, report, status, paused = 
         continue;
       }
       if (!withinHours(options)) throw new Error('Outside your working hours. See Rules.');
-      const gap = beforeAction && rows.length ? rows[0].time + options.gap * 1000 - Date.now() : 0;
+      const gap = due - Date.now();
       if (gap <= 0) return;
       status(`Next action in ${Math.ceil(gap / 1000)}s`);
       await delay(Math.min(gap, 1000), signal);
@@ -124,12 +138,57 @@ export async function run(connection, options, signal, report, status, paused = 
       }
     }
     signal.throwIfAborted();
-    if (['click', 'draft'].includes(command) && !withinHours(options)) {
+    if (['click', 'draft', 'confirm'].includes(command) && !withinHours(options)) {
       throw new Error('Working hours ended. Check for an unsent draft.');
     }
     dispatch?.();
     return call(command, { ...args, owner });
   };
+  async function send(entry, args, rows) {
+    // Reserve before dispatch. Only release a proven non-send.
+    await chrome.storage.local.set({ [entry.key]: entry });
+    let dispatched = false;
+    let openedPrompt = false;
+    try {
+      await step('click', args, () => { dispatched = true; });
+      if (entry.action === 'unfollow') {
+        openedPrompt = true;
+        await delay(450, signal);
+        await ready();
+        await step('confirm', args);
+      }
+    } catch (error) {
+      if (!dispatched || (error.noClick === true && !openedPrompt)) await chrome.storage.local.remove(entry.key);
+      throw error;
+    }
+    entry.time = Date.now();
+    rows.unshift(entry);
+    await chrome.storage.local.set({ [entry.key]: entry });
+    let confirmations = 0;
+    for (let attempt = 0; attempt < 12; attempt++) {
+      await delay(350, signal);
+      if ((await step('verify', args)).confirmed) {
+        if (++confirmations === 4) break;
+      } else if (confirmations) break;
+    }
+    if (confirmations !== 4) {
+      throw new Error(`Check the ${entry.action} for @${entry.author}. It won’t be retried.`);
+    }
+    entry.confirmed = true;
+    await chrome.storage.local.set({ [entry.key]: entry });
+  }
+  return { ready, step, send, wait: (ms) => delay(ms, signal) };
+}
+
+export async function run(connection, options, signal, report, status, paused = () => false) {
+  const { owner } = connection;
+  const { ready, step, send, wait } = controls(connection, options, signal, status, paused);
+  const seen = [];
+  const creators = new Set();
+  const queue = options.queue;
+  const limit = queue?.length ?? options.limit;
+  let rows;
+  let waits = 0;
   while (seen.length < limit) {
     await ready();
     const selected = queue?.[seen.length];
@@ -155,9 +214,19 @@ export async function run(connection, options, signal, report, status, paused = 
       continue;
     }
     status(`Reading @${post.author} · ${seen.length} of ${limit}`);
-    const decision = selected?.decision ?? await analyze(post, options.interests, signal);
-    signal.throwIfAborted();
     rows ??= attempts(owner, await chrome.storage.local.get(null));
+    signal.throwIfAborted();
+    if (!selected) {
+      const possible = feedActions.filter((action) => options[action] && post[action] &&
+        (action !== 'comment' || post.caption) && (options.provider !== 'rules' || ['like', 'save'].includes(action)));
+      const exclusions = possible.map((action) => blocked(owner, action, post, '', options, rows));
+      if (exclusions.every(Boolean)) {
+        report(post, exclusions[0] || 'No eligible actions')('Skip');
+        continue;
+      }
+    }
+    const decision = selected?.decision ?? await analyze(post, options.interests, signal, options.provider);
+    signal.throwIfAborted();
     const actions = select(post, decision, options).filter((action) => !selected || selected.actions.includes(action));
     const comment = decision.comment.trim();
     const reasons = actions.map((action) => blocked(owner, action, post, comment, options, rows));
@@ -181,7 +250,7 @@ export async function run(connection, options, signal, report, status, paused = 
     }
     const done = [];
     for (const action of pending) {
-      await ready(true);
+      await ready(rows);
       const reason = excluded(post, options) || blocked(owner, action, post, comment, options, rows);
       if (reason) {
         done.push(reason);
@@ -189,45 +258,14 @@ export async function run(connection, options, signal, report, status, paused = 
         continue;
       }
       status(`${action} · @${post.author} · ${seen.length} of ${limit}`);
-      const args = { post, action, comment };
+      const args = { post, action, comment, skipLikes: options.skipLikes || 0 };
       update([...done, `${action}…`].join(', '));
       if (action === 'comment') {
         await step('draft', args);
-        await delay(400, signal);
+        await wait(400);
       }
       signal.throwIfAborted();
-      // Record before clicking. A crash or missing acknowledgement must never
-      // turn into a second send, even after Chrome restarts.
-      const entry = record(action);
-      await chrome.storage.local.set({ [entry.key]: entry });
-      rows.unshift(entry);
-      let dispatched = false;
-      try {
-        await step('click', args, () => { dispatched = true; });
-      } catch (error) {
-        // No response after dispatch is ambiguous. Only release a proven non-send.
-        if (!dispatched || error.noClick === true) await chrome.storage.local.remove(entry.key);
-        throw error;
-      }
-      // Start the minimum gap after dispatch, not before storage and tab checks.
-      entry.time = Date.now();
-      await chrome.storage.local.set({ [entry.key]: entry });
-      let confirmations = 0;
-      for (let attempt = 0; attempt < 12; attempt++) {
-        await delay(350, signal);
-        if ((await step('verify', args)).confirmed) {
-          if (++confirmations === 4) break;
-        } else if (confirmations) {
-          // A transient success can be an optimistic UI update that rolled back.
-          break;
-        }
-      }
-      if (confirmations !== 4) {
-        update([...done, `${action} unconfirmed`].join(', '));
-        throw new Error(`Check the ${action} on @${post.author}’s post. It won’t be retried.`);
-      }
-      entry.confirmed = true;
-      await chrome.storage.local.set({ [entry.key]: entry });
+      await send(record(action), args, rows);
       done.push({ like: 'Liked', save: 'Saved', follow: 'Followed or requested', comment: 'Commented' }[action]);
       update(done.join(', '));
     }
