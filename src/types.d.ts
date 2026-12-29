@@ -84,6 +84,7 @@ export interface ProfileInfo {
   owner: string;
   cleanup: true;
   counts: Counts | null;
+  unavailable?: string;
 }
 export interface Viewer {
   id: string | null;
@@ -95,13 +96,13 @@ export type FeedTarget = { post: Post; action: FeedAction; comment: string; skip
 export type ProfileTarget = Counts & { author: string; action: Relationship; kind: ListKind; expires: number };
 export type Target = FeedTarget | ProfileTarget;
 export type PageError = { error: string; noClick?: boolean; identityError?: boolean; waitingForProfile?: boolean };
-type Located = { post: Post; stale?: false } | { post?: never; stale: true } | { post?: never; stale?: false; waiting: true };
+type Located = { post: Post; stale?: false } | { post?: never; stale: true } | { post?: never; stale?: false; waiting: true; moved: boolean };
 export interface Commands {
   account: [undefined, AccountInfo];
   next: [{ seen: string[] }, Located];
   locate: [{ post: Post }, Located];
   open: [{ kind: ListKind }, { count: number }];
-  read: [{ kind: ListKind }, { names: string[]; counts: Counts } | { waiting: true; names?: never; counts?: never }];
+  read: [{ kind: ListKind }, { moved?: boolean } & ({ names: string[]; counts: Counts } | { waiting: true; names?: never; counts?: never })];
   close: [{ kind: ListKind }, { closed: true }];
   draft: [FeedTarget, { ready: true }];
   click: [Target, { clicked: true }];
@@ -110,7 +111,7 @@ export interface Commands {
 }
 export type Command = keyof Commands;
 export type Step = Exclude<Command, 'account'>;
-export type PageRequest = { viewer?: Viewer } & ({ command: 'account'; owner?: never } | {
+export type PageRequest = { viewer?: Viewer } & ({ command: 'account'; owner?: string } | {
   [K in Step]: { command: K; owner: string } & Commands[K][0]
 }[Step]);
 export type PageResult = PageError | Commands[Command][1];
@@ -118,4 +119,4 @@ export interface Call {
   (command: 'account'): Promise<AccountInfo>;
   <K extends Step>(command: K, args: Commands[K][0] & { owner: string }): Promise<Commands[K][1]>;
 }
-export type Connection = AccountInfo & { tabId: number; call: Call };
+export type Connection = AccountInfo & { tabId: number; documentId: string; call: Call };

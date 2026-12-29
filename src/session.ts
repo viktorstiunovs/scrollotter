@@ -8,38 +8,48 @@ import type {
   PageRequest, Post, Report, Settings, Status, Step, Target, Viewer,
 } from './types.js';
 
-export async function connect(): Promise<Connection> {
+export async function connect(signal = new AbortController().signal): Promise<Connection> {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  signal.throwIfAborted();
   if (tab?.id === undefined || !tab.url?.startsWith('https://www.instagram.com/')) {
-    throw new Error('Open the Instagram home feed, then select Reconnect.');
+    throw new Error('Open Instagram Home or your own profile in this window.');
   }
+  if (tab.pendingUrl) throw new Error('Waiting for Instagram to finish loading.');
   const target: ScriptTarget = { tabId: tab.id };
   const func = new URL(tab.url).pathname === '/' ? feed : profile;
   const [installed] = await chrome.scripting.executeScript({ target, func: installViewer, args: [] });
   if (!installed?.documentId) throw new Error('Page unavailable. Reload Instagram and reconnect.');
   target.documentIds = [installed.documentId];
   let viewer: Viewer | undefined;
+  let owner: string | undefined;
   async function call<K extends Command>(command: K, args?: Commands[K][0] & { owner: string }): Promise<Commands[K][1]> {
-    const request = { ...args, command, viewer } as PageRequest;
+    const request = { ...args, command, viewer, owner: args?.owner ?? owner } as PageRequest;
     for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted();
       const [frame] = await chrome.scripting.executeScript({ target, func, args: [request] });
       if (!frame?.result || frame.documentId !== installed.documentId) {
         throw new Error('Page unavailable or changed. Reload Instagram and reconnect.');
       }
       const result = frame.result;
-      if (!('error' in result)) return result;
+      if (!('error' in result)) {
+        if ('viewer' in result) {
+          if (owner && result.owner !== owner) throw Object.assign(new Error('Instagram account changed.'), { identityError: true });
+          owner = result.owner;
+          viewer = result.viewer;
+        }
+        return result;
+      }
       // Only retry missing evidence on initial load. Never retry a dispatch.
       if (viewer || command !== 'account' || !result.waitingForProfile || attempt === 6) {
         throw Object.assign(new Error(result.error), {
           noClick: result.noClick === true, identityError: result.identityError === true,
         });
       }
-      await new Promise(resolve => setTimeout(resolve, 500));
+      await delay(500, signal);
     }
   }
   const account = await call('account');
-  viewer = account.viewer;
-  return { ...account, call, tabId: tab.id };
+  return { ...account, call, tabId: tab.id, documentId: installed.documentId };
 }
 
 export function select(post: Post, decision: Decision, options: Settings) {
@@ -102,6 +112,7 @@ export function controls(connection: Connection, options: Options, signal: Abort
         if (tabs.length !== 1 || tabs[0].id !== connection.tabId || !tabs[0].active) {
           throw new Error('Keep just one Instagram tab open. Reload the feed and reconnect.');
         }
+        if (tabs[0].pendingUrl) throw new Error('Instagram is loading a new page. Start a new session when it is ready.');
         // Pause can arrive during an async storage write or tab lookup.
       } while (paused());
       checkTime();
@@ -157,7 +168,8 @@ export async function run(connection: Connection, options: Options, signal: Abor
   const queue = options.queue;
   const limit = queue?.length ?? options.limit;
   let history: Attempt[] | undefined;
-  let waits = 0;
+  let stalled = 0;
+  let searches = 0;
   let calls = 0;
   while (seen.length < limit) {
     await ready();
@@ -172,11 +184,15 @@ export async function run(connection: Connection, options: Options, signal: Abor
     }
     const { post } = current;
     if (!post) {
-      if (++waits === 4) break;
-      await wait(800);
+      const moved = 'moved' in current && current.moved;
+      stalled = moved ? 0 : stalled + 1;
+      // Allow slow batches to mount, but bound even a moving feed of unreadable posts.
+      if (stalled >= 12 || ++searches >= 48) break;
+      status(`${moved ? 'Scrolling' : 'Waiting for more posts'}… Checked ${seen.length} of ${limit}.`);
+      await wait(moved ? 250 : 800);
       continue;
     }
-    waits = 0;
+    stalled = searches = 0;
     seen.push(post.id);
     const skip = excluded(post, options) || (options.unique && creators.has(post.author) && 'Already selected this creator');
     if (skip) {
@@ -249,6 +265,8 @@ export async function run(connection: Connection, options: Options, signal: Abor
       update(done.join(', '));
     }
   }
-  const outcome = waits === 4 ? 'No more readable posts in view.' : `${options.live ? 'Session' : 'Preview'} complete.`;
+  if (!seen.length) throw new Error('Could not read the feed. Check the language and post controls.');
+  const outcome = seen.length < limit ? 'No new readable posts loaded.' :
+    `${options.live ? 'Session' : 'Preview'} complete.${queue ? '' : ' Post limit reached.'}`;
   return `${outcome} Checked ${seen.length} ${seen.length === 1 ? 'post' : 'posts'}. ${calls} AI ${calls === 1 ? 'request' : 'requests'}.`;
 }

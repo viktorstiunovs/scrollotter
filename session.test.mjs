@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cleanup } from './extension/cleanup.js';
 import { discardReview, lifetime, restoreReview, saveReview } from './extension/review.js';
-import { controls, run } from './extension/session.js';
+import { connect, controls, run } from './extension/session.js';
 import { defaults } from './extension/settings.js';
 
 const post = { author: 'creator', id: 'one', caption: 'Film', description: '', published: '', likes: null,
@@ -29,6 +29,75 @@ function fixture(t) {
   return data;
 }
 
+test('a replaced tab cancels delayed account checks and the next connection pins its own document', async t => {
+  fixture(t);
+  const stop = new AbortController();
+  const viewer = { id: null, username: null, hasCookie: false };
+  const verified = { id: '123', username: 'owner', hasCookie: true };
+  chrome.tabs.query = async () => [{ id: 7, active: true, url: 'https://www.instagram.com/' }];
+  let documentId = 'opening';
+  let reads = 0;
+  chrome.scripting = {
+    executeScript: async ({ target, args }) => {
+      if (!args.length) return [{ documentId }];
+      assert.deepEqual(target.documentIds, [documentId]);
+      if (documentId === 'opening') {
+        queueMicrotask(() => stop.abort());
+        return [{ documentId, result: { error: 'Loading', waitingForProfile: true } }];
+      }
+      if (args[0].command === 'account') {
+        const result = { owner: 'owner', viewer: reads++ ? verified : viewer };
+        return [{ documentId, result }];
+      }
+      assert.deepEqual(args[0].viewer, verified);
+      return [{ documentId: 'replacement', result: { post } }];
+    },
+  };
+  await assert.rejects(connect(stop.signal), { name: 'AbortError' });
+  documentId = 'feed';
+  const active = await connect();
+  await active.call('account');
+  await assert.rejects(active.call('next', { owner: 'owner', seen: [] }), /Page unavailable or changed/);
+});
+
+test('discovery continues through a slow batch, tracks seen post IDs and honors the selected limit', async t => {
+  fixture(t);
+  t.mock.method(globalThis, 'setTimeout', callback => queueMicrotask(callback));
+  const found = [];
+  let probes = 0;
+  const call = async (command, { seen }) => {
+    assert.equal(command, 'next');
+    assert.deepEqual(seen, found);
+    if (seen.length === 3 && ++probes <= 15) return { waiting: true, moved: probes <= 7 };
+    return { post: { ...post, id: String(seen.length + 1) } };
+  };
+  const result = await run({ ...account, call }, { ...options, live: false, limit: 10 },
+    new AbortController().signal, item => { found.push(item.id); return noop; }, noop);
+  assert.equal(probes, 16);
+  assert.equal(new Set(found).size, 10);
+  assert.match(result, /Post limit reached.*Checked 10 posts/);
+});
+
+test('discovery stops on a stalled or endlessly unreadable feed, and Stop interrupts the wait', async t => {
+  fixture(t);
+  t.mock.method(globalThis, 'setTimeout', callback => queueMicrotask(callback));
+  for (const moved of [false, true]) {
+    let probes = 0;
+    const call = async () => {
+      if (++probes === 1) return { post };
+      assert.ok(probes <= 50);
+      return { waiting: true, moved };
+    };
+    const result = await run({ ...account, call }, { ...options, live: false, limit: 3 },
+      new AbortController().signal, () => noop, noop);
+    assert.match(result, /No new readable posts loaded.*Checked 1 post/);
+  }
+  const stop = new AbortController();
+  const call = async () => ({ waiting: true, moved: false });
+  await assert.rejects(run({ ...account, call }, { ...options, live: false }, stop.signal, () => noop,
+    text => { if (text.startsWith('Waiting')) stop.abort(); }), { name: 'AbortError' });
+});
+
 test('pause during the final tab lookup holds the click and stop releases a non-send', async t => {
   const data = fixture(t);
   const stop = new AbortController();
@@ -42,6 +111,17 @@ test('pause during the final tab lookup holds the click and stop releases a non-
     text => { if (text.startsWith('Paused')) queueMicrotask(() => stop.abort()); }, () => paused);
   await assert.rejects(send({ ...entry }, target, []), { name: 'AbortError' });
   assert.deepEqual(calls, []);
+  assert.deepEqual(data, {});
+});
+
+test('a pending navigation blocks reconnection to the old page and releases an unsent click', async t => {
+  const data = fixture(t);
+  const url = 'https://www.instagram.com/';
+  chrome.tabs.query = async () => [{ id: account.tabId, active: true, url, pendingUrl: url }];
+  await assert.rejects(connect(), /finish loading/);
+  const call = () => assert.fail('Clicked on the old page');
+  const { send } = controls({ ...account, call }, options, new AbortController().signal, noop, () => false);
+  await assert.rejects(send({ ...entry }, target, []), /loading a new page/);
   assert.deepEqual(data, {});
 });
 
@@ -157,6 +237,75 @@ test('a later discard waits for pending edits and malformed or repeated review i
   }
   chrome.storage.session.get = async () => ({ 'review:7:owner': { expires: Date.now() + lifetime * 2, items: [item] } });
   assert.equal(await restoreReview(account), null);
+});
+
+test('Compare waits for missing controls and verifies both totals again after closing the lists', async t => {
+  fixture(t);
+  t.mock.method(globalThis, 'setTimeout', callback => queueMicrotask(callback));
+  const counts = { followers: 1, following: 0 };
+  for (const changed of [false, true]) {
+    let checks = 0;
+    const call = async (command, args) => {
+      if (command === 'account') {
+        checks++;
+        const totals = checks === 1 ? null : changed && checks === 3 ? { ...counts, following: 1 } : counts;
+        return { owner: account.owner, cleanup: true, counts: totals, liveReady: checks < 3 };
+      }
+      assert.equal(args.kind, 'followers');
+      if (command === 'open') return { count: 1 };
+      if (command === 'read') return { names: ['fan'], counts };
+      if (command === 'close') return { closed: true };
+      assert.fail(`Unexpected ${command}`);
+    };
+    const profile = { ...account, call, counts: null, cleanup: true };
+    const result = cleanup(profile, defaults, new AbortController().signal, noop, () => false);
+    if (changed) await assert.rejects(result, /totals changed/);
+    else {
+      assert.deepEqual((await result).follow.map(row => row.author), ['fan']);
+      assert.equal(profile.liveReady, false);
+    }
+    assert.equal(checks, 3);
+  }
+});
+
+test('a failed comparison names the missing evidence and can be stopped while waiting', async t => {
+  fixture(t);
+  t.mock.method(globalThis, 'setTimeout', callback => queueMicrotask(callback));
+  for (const cancel of [false, true]) {
+    const stop = new AbortController();
+    let probes = 0;
+    const call = async command => {
+      assert.equal(command, 'account');
+      if (++probes === 2 && cancel) stop.abort();
+      return { owner: account.owner, cleanup: true, counts: null, unavailable: 'Cannot verify the exact following total.' };
+    };
+    await assert.rejects(cleanup({ ...account, call, cleanup: true }, defaults, stop.signal, noop, () => false),
+      cancel ? { name: 'AbortError' } : /exact following total/);
+    assert.equal(probes, cancel ? 2 : 9);
+  }
+});
+
+test('comparison follows a long scroll but never combines incomplete snapshots to infer absence', async t => {
+  fixture(t);
+  t.mock.method(globalThis, 'setTimeout', callback => queueMicrotask(callback));
+  const counts = { followers: 2, following: 0 };
+  for (const complete of [true, false]) {
+    let reads = 0;
+    const call = async command => {
+      if (command === 'account') return { owner: 'owner', cleanup: true, counts };
+      if (command === 'open') return { count: 2 };
+      if (command === 'read') {
+        if (++reads <= 15) return { moved: true, names: ['one'], counts };
+        return { moved: false, names: complete ? ['one', 'two'] : ['two'], counts };
+      }
+      if (command === 'close' && complete) return { closed: true };
+      assert.fail(`Unexpected ${command}`);
+    };
+    const result = cleanup({ ...account, call, cleanup: true }, defaults, new AbortController().signal, noop, () => false);
+    if (complete) assert.equal((await result).follow.length, 2);
+    else await assert.rejects(result, /Incomplete followers/);
+    assert.ok(reads > 15 && reads < 30);
+  }
 });
 
 test('a cleanup scan that finds duplicate rows cannot perform a relationship action', async t => {

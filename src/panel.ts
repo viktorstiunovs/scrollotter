@@ -6,7 +6,7 @@ import { discardReview, restoreReview } from './review.js';
 import { actions, attempts, handles, phrases, usedToday } from './rules.js';
 import { connect, run } from './session.js';
 import { defaults, readSettings } from './settings.js';
-import type { CleanupSelection, Connection, Group, Groups, Options, Relationship, Settings } from './types.js';
+import type { CleanupSelection, Connection, Group, Groups, Options, ProfileInfo, Relationship, Settings } from './types.js';
 import { button, byId, element, input, message, status } from './ui.js';
 
 const form = document.forms[0];
@@ -32,7 +32,9 @@ let session: AbortController | null = null;
 let saved = defaults;
 let staged = false;
 let groups: (Groups & { remaining: Record<Relationship, number> }) | null = null;
-let attachment = 0;
+let attachment = new AbortController();
+let reconnectTimer: number | undefined;
+let reconnectAfterStop = false;
 let paused = false;
 
 function mode() {
@@ -40,7 +42,7 @@ function mode() {
   start.textContent = cleanup ? 'Compare followers and following' : live.checked ? 'Start live session' : 'Preview feed';
   live.disabled = !!connection && !connection.liveReady;
   byId('explain').textContent = live.disabled
-    ? 'Preview only. Reload Instagram Home and reconnect so ScrollOtter can verify the active account for live actions.'
+    ? 'Preview only. Reload Instagram Home so ScrollOtter can verify the active account for live actions.'
     : live.checked
       ? 'Enabled actions will run automatically, including any public comments. Instagram may restrict automated activity.'
       : 'Review matches before sending anything.';
@@ -172,24 +174,40 @@ function resetView() {
   for (const tab of tabs) tab.disabled = true;
 }
 
+function profileTotals({ counts, unavailable, liveReady }: ProfileInfo & { liveReady: boolean }) {
+  byId('totals').textContent = counts
+    ? `${counts.followers.toLocaleString()} ${counts.followers === 1 ? 'follower' : 'followers'} · ${counts.following.toLocaleString()} following` +
+      (liveReady ? '' : ' · Comparison only. Verify the active account before making changes.')
+    : `${unavailable || 'Waiting for your profile totals.'} Compare will check again.`;
+}
+
 async function attach() {
   if (session) return;
-  const token = ++attachment;
+  clearTimeout(reconnectTimer);
+  reconnectAfterStop = false;
+  attachment.abort();
+  attachment = new AbortController();
+  const { signal } = attachment;
   resetView();
   byId('setup').hidden = true;
   byId('account').textContent = 'Checking account…';
   reconnect.disabled = true;
   status('');
   try {
-    const account = await connect();
+    const account = await connect(signal);
+    if (signal.aborted) return;
     const key = `settings:${account.owner}`;
     const [stored, drafts] = await Promise.all([
       chrome.storage.local.get([key, 'settings']), account.cleanup ? null : restoreReview(account),
     ]);
-    if (token !== attachment) return;
+    if (signal.aborted) return;
     // The active tab or account may change while recovering the saved review.
     const info = await account.call('account');
-    if (token !== attachment) return;
+    const [active] = await chrome.tabs.query({ currentWindow: true, active: true });
+    if (signal.aborted) return;
+    if (active?.id !== account.tabId || active.pendingUrl || !active.url?.startsWith('https://www.instagram.com/')) {
+      throw new Error('Instagram is changing pages. Wait for the active page to load.');
+    }
     if (info.owner !== account.owner || info.cleanup !== account.cleanup) throw new Error('Instagram account changed. Reconnect.');
     let problem = '';
     try { saved = readSettings(stored[key]); } catch (error) {
@@ -197,7 +215,7 @@ async function attach() {
       problem = `Could not load preferences: ${message(error)} Review the defaults before saving.`;
     }
     applySettings(saved, stored[key] === undefined ? stored.settings : undefined);
-    connection = { ...info, tabId: account.tabId, call: account.call };
+    connection = { ...info, tabId: account.tabId, documentId: account.documentId, call: account.call };
     const onProfile = !!info.cleanup;
     byId('feedOptions').hidden = checks.hidden = onProfile;
     byId('cleanup').hidden = !onProfile;
@@ -206,23 +224,20 @@ async function attach() {
     byId('openProfile').textContent = onProfile ? 'Return to Home feed' : 'Open my profile for cleanup';
     byId('account').textContent = `@${account.owner}`;
     if (info.cleanup) {
-      byId('totals').textContent = info.counts
-        ? `${info.counts.followers} ${info.counts.followers === 1 ? 'follower' : 'followers'} · ${info.counts.following} following`
-        : 'Account identified. To compare lists, ScrollOtter needs your profile editing controls and both exact totals. Reload your profile and reconnect.';
-      if (info.counts && !info.liveReady) byId('totals').textContent += ' · Comparison only. Reconnect to verify the active account before making changes.';
+      profileTotals(info);
     } else {
       void providerChanged();
       const { readable, loaded, counts, sources } = info;
       byId('readiness').textContent = `${readable} of ${loaded} loaded ${loaded === 1 ? 'post' : 'posts'} readable`;
       const available = readable
-        ? `Available before filters: ${actions.map(action => `${counts[action]} ${action}`).join(' · ')}. Reconnect to refresh.`
+        ? `Available before filters: ${actions.map(action => `${counts[action]} ${action}`).join(' · ')}. Sessions scroll to find more posts.`
         : loaded ? 'Check for captions and post links. Some action buttons are recognized only in English.'
-        : 'Wait for posts to load, then reconnect.';
+        : 'The scanner will wait for posts to load.';
       byId('controls').textContent = `Account identified by ${sources.join(' and ')}. ${available}`;
       checks.open = !readable;
     }
     nav.hidden = fields.disabled = false;
-    start.disabled = !!info.cleanup && !info.counts;
+    start.disabled = false;
     for (const tab of tabs) tab.disabled = false;
     show('run');
     if (problem) status(problem, true);
@@ -231,13 +246,13 @@ async function attach() {
       status('Review restored. Open Review to continue editing.');
     } else if (!button('legacy').hidden) status('Earlier settings found. Review them under Rules → Transfer or reset settings.');
   } catch (error) {
-    if (token !== attachment) return;
+    if (signal.aborted) return;
     resetView();
     byId('account').textContent = 'Not connected';
     byId('setup').hidden = false;
     status(message(error), true);
   } finally {
-    if (token === attachment) reconnect.disabled = false;
+    if (!signal.aborted) reconnect.disabled = false;
   }
 }
 
@@ -245,13 +260,9 @@ button('openFeed').onclick = async () => {
   try {
     const opened = await chrome.tabs.query({ currentWindow: true, url: 'https://www.instagram.com/*' });
     const home = opened.find(tab => tab.url && new URL(tab.url).pathname === '/');
-    if (home?.id !== undefined) {
-      await chrome.tabs.update(home.id, { active: true });
-      await attach();
-    } else {
-      await chrome.tabs.create({ url: 'https://www.instagram.com/' });
-      status('When the feed has loaded, select Reconnect.');
-    }
+    if (home?.active) await attach();
+    else if (home?.id !== undefined) await chrome.tabs.update(home.id, { active: true });
+    else await chrome.tabs.create({ url: 'https://www.instagram.com/' });
   } catch (error) { status(message(error), true); }
 };
 
@@ -260,8 +271,8 @@ button('openProfile').onclick = async () => {
   const { owner, tabId, cleanup } = connection;
   disconnect();
   try {
+    status(cleanup ? 'Opening Instagram Home…' : 'Opening your profile…');
     await chrome.tabs.update(tabId, { url: `https://www.instagram.com/${cleanup ? '' : `${owner}/`}` });
-    status('Select Reconnect once the page has loaded.');
   } catch (error) { status(message(error), true); }
 };
 
@@ -273,12 +284,23 @@ function cancel() {
 }
 
 function disconnect() {
-  attachment++;
+  clearTimeout(reconnectTimer);
+  reconnectAfterStop = false;
+  attachment.abort();
   cancel();
   resetView();
   byId('setup').hidden = false;
   reconnect.disabled = Boolean(session);
-  byId('account').textContent = 'Reconnect to verify account';
+  byId('account').textContent = 'Not connected';
+}
+
+function reconnectSoon() {
+  // Invalidate immediately; coalesce Chrome's activation, URL and load events.
+  disconnect();
+  byId('account').textContent = 'Checking account…';
+  byId('setup').hidden = true;
+  if (session) reconnectAfterStop = true;
+  else reconnectTimer = window.setTimeout(attach, 150);
 }
 
 stop.onclick = cancel;
@@ -289,19 +311,41 @@ pause.onclick = () => {
 };
 live.onchange = mode;
 reconnect.onclick = attach;
-chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
-  if (windowId === current.id && tabId !== connection?.tabId) disconnect();
-});
-chrome.tabs.onUpdated.addListener((id, change, tab) => {
-  if (!connection) return;
-  // Instagram can use same-document navigation for a list. Every step stays pinned to its original document.
-  if (id === connection.tabId && connection.cleanup && session &&
-      ['followers/', 'following/', ''].some(path => tab.url === `https://www.instagram.com/${connection?.owner}/${path}`)) return;
-  if (id === connection.tabId ? change.status === 'loading' : change.url?.startsWith('https://www.instagram.com/')) {
-    disconnect();
+chrome.runtime.onMessage.addListener((message, sender) => {
+  if (message !== 'scrollotter:leaving' || !sender.tab) return;
+  if (connection) {
+    if (sender.tab.id === connection.tabId && sender.documentId === connection.documentId) disconnect();
+  } else if (sender.tab.active && sender.tab.windowId === current.id && !attachment.signal.aborted) {
+    // The old document may leave while its saved settings are still being read.
+    reconnectSoon();
   }
 });
-window.addEventListener('pagehide', () => { cancel(); cancelProbe(); });
+chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+  if (windowId === current.id && tabId !== connection?.tabId) reconnectSoon();
+});
+chrome.tabs.onUpdated.addListener(async (id, change, tab) => {
+  if (!tab.active || tab.windowId !== current.id || (!change.url && !change.status)) return;
+  if (!tab.url?.startsWith('https://www.instagram.com/')) return disconnect();
+  // A reload starts before Chrome replaces the document. Stop now, even on a list.
+  if (change.status === 'loading' && (!change.url || tab.pendingUrl)) return disconnect();
+  const account = connection;
+  const path = new URL(tab.url).pathname.replace(/\/$/, '').toLowerCase();
+  // Instagram pushes list URLs inside the profile document. A reload at the
+  // very same URL must still end the run and attach to the new document.
+  if (account?.cleanup && id === account.tabId && session &&
+      ['', '/followers', '/following'].some(suffix => path === `/${account.owner}${suffix}`)) {
+    const [frame] = await chrome.scripting.executeScript({ target: { tabId: id }, func: () => true, args: [] }).catch(() => []);
+    if (connection !== account || frame?.documentId === account.documentId) return;
+  }
+  reconnectSoon();
+});
+window.addEventListener('pagehide', () => {
+  clearTimeout(reconnectTimer);
+  reconnectAfterStop = false;
+  attachment.abort();
+  cancel();
+  cancelProbe();
+});
 
 const chosen = () => [...people.querySelectorAll<HTMLInputElement>('input:checked:enabled')].map(box => box.value);
 
@@ -361,11 +405,11 @@ form.onsubmit = event => {
 
 async function begin(reviewed: boolean, selection?: CleanupSelection) {
   const account = connection;
-  if (!account || session || (account.cleanup && (reviewed || !account.counts)) || (selection && !account.cleanup)) return;
+  if (!account || session || (account.cleanup ? reviewed : selection)) return;
   const values = validate(true);
   if (!values) return;
   const options: Options = { ...values, live: account.cleanup ? !!selection : reviewed || live.checked };
-  if (options.live && !account.liveReady) return status('Reload Instagram and reconnect to verify the active account.', true);
+  if (options.live && !account.liveReady) return status('Reload Instagram to verify the active account.', true);
   if (staged && options.live) {
     show('rules');
     return status('Save your staged settings before running live, or reconnect to undo them.', true);
@@ -431,10 +475,12 @@ async function begin(reviewed: boolean, selection?: CleanupSelection) {
     reconnect.disabled = fields.hidden = live.checked = false;
     for (const tab of tabs) tab.disabled = !connection;
     if (connection) {
+      if (connection.cleanup) profileTotals(connection);
       checks.hidden = !!account.cleanup;
       show(!account.cleanup && byId('activity').childElementCount ? 'results' : 'run', true);
       tabs.find(tab => tab.dataset.view === view)?.focus({ preventScroll: true });
     }
+    if (reconnectAfterStop) void attach();
   }
 }
 

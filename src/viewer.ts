@@ -1,14 +1,32 @@
 import type { PageError, Viewer } from './types.js';
 
 declare global {
-  var scrollOtterViewer: (expected?: Viewer) => Viewer | PageError;
+  var scrollOtterViewer: (expected?: Viewer, refreshingOwner?: string) => Viewer | PageError;
   var scrollOtterNavigation: (viewer: string | null) => { accounts: Set<string>; sources: Set<string> };
+  var scrollOtterCount: (text: string) => number | null;
 }
 
 // Install once per connection in Chrome's isolated world. Both page adapters
 // must read the current identity synchronously, in the same task as the click.
 export function installViewer() {
-  globalThis.scrollOtterViewer = (expected) => {
+  // Chrome can delay tabs.onUpdated until the replacement document commits.
+  // Block queued operations in this document before notifying the side panel.
+  if (!globalThis.scrollOtterViewer) globalThis.addEventListener?.('beforeunload', () => {
+    globalThis.scrollOtterViewer = () => ({ error: 'Instagram is leaving this page.', identityError: true, noClick: true });
+    void chrome.runtime.sendMessage('scrollotter:leaving').catch(() => {});
+  });
+
+  // Both adapters need exact integers. Never turn a decimal or abbreviation into a total.
+  globalThis.scrollOtterCount = (text) => {
+    const digits = text.trim().replace(/[\u00a0\u202f]/g, ' ')
+      .replace(/[٠-٩]/g, digit => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)))
+      .replace(/[۰-۹]/g, digit => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)));
+    if (!/^(?:\d+|\d{1,3}([., ٬])\d{3}(?:\1\d{3})*)$/.test(digits)) return null;
+    const count = Number(digits.replace(/[., ٬]/g, ''));
+    return Number.isSafeInteger(count) ? count : null;
+  };
+
+  globalThis.scrollOtterViewer = (expected, refreshingOwner) => {
     const fail = (error: string) => ({ error, identityError: true, noClick: true });
     const conflict = 'Instagram account details disagree. Reload Instagram and reconnect.';
     const invalid = 'Cannot verify your Instagram sign-in. Check your account, reload Instagram and reconnect.';
@@ -74,7 +92,12 @@ export function installViewer() {
     }
     const hasCookie = cookieId !== null;
     // Chrome drops null object properties from executeScript arguments.
-    if (expected && ((expected.id ?? null) !== id || (expected.username ?? null) !== username || expected.hasCookie !== hasCookie)) {
+    // A read-only account check can add late evidence for the same handle.
+    // Never lose an ID, cookie or name, or relax a dispatch-time check.
+    const added = refreshingOwner && username === refreshingOwner && expected &&
+      (!expected.id || expected.id === id) && (!expected.username || expected.username === username) &&
+      (!expected.hasCookie || hasCookie);
+    if (expected && !added && ((expected.id ?? null) !== id || (expected.username ?? null) !== username || expected.hasCookie !== hasCookie)) {
       return fail('Instagram account changed. Reload Instagram and reconnect.');
     }
     return { id, username, hasCookie };

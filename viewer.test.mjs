@@ -10,18 +10,50 @@ const script = (...define) => JSON.stringify({ require: [['ScheduledServerJS', '
 
 function fixture(t) {
   installViewer();
-  t.after(() => { delete globalThis.scrollOtterViewer; delete globalThis.scrollOtterNavigation; delete globalThis.document; });
-  return (scripts, cookie = '', expected) => {
+  t.after(() => {
+    delete globalThis.scrollOtterViewer;
+    delete globalThis.scrollOtterNavigation;
+    delete globalThis.scrollOtterCount;
+    delete globalThis.document;
+  });
+  return (scripts, cookie = '', expected, refreshingOwner) => {
     globalThis.document = { cookie, querySelectorAll: () => scripts.map(textContent => ({ textContent })) };
-    return globalThis.scrollOtterViewer(expected);
+    return globalThis.scrollOtterViewer(expected, refreshingOwner);
   };
 }
+
+test('feed and profile counts accept exact grouped integers and reject rounded or mixed labels', t => {
+  fixture(t);
+  const count = globalThis.scrollOtterCount;
+  for (const text of ['1234567', '1,234,567', '1.234.567', '1 234 567', '1\u202f234\u202f567', '١٬٢٣٤٬٥٦٧', '۱٬۲۳۴٬۵۶۷']) {
+    assert.equal(count(text), 1234567, text);
+  }
+  assert.equal(count('0'), 0);
+  for (const text of ['', '1.1K', '1 23', '13 likes', '1.234,567', '1,5', '12 34', '-5', '9007199254740992']) {
+    assert.equal(count(text), null, text);
+  }
+});
 
 function refused(result) {
   assert.equal(result.identityError, true);
   assert.equal(result.noClick, true);
   assert.equal(result.username, undefined);
 }
+
+test('beforeunload invalidates queued page operations and sends one notice per document', t => {
+  const events = new EventTarget();
+  const sent = [];
+  globalThis.addEventListener = events.addEventListener.bind(events);
+  globalThis.chrome = { runtime: { sendMessage: async message => sent.push(message) } };
+  t.after(() => { delete globalThis.addEventListener; delete globalThis.chrome; });
+  const read = fixture(t);
+  installViewer();
+  const json = [script(viewer())];
+  const current = read(json);
+  events.dispatchEvent(new Event('beforeunload'));
+  refused(read(json, '', current));
+  assert.deepEqual(sent, ['scrollotter:leaving']);
+});
 
 test('only signed-in viewer definitions contribute a handle; the numeric cookie alone cannot identify one', t => {
   const read = fixture(t);
@@ -76,4 +108,19 @@ test('an active connection rejects lost or replaced viewer evidence even when th
   refused(read([script(viewer('changed'))], cookie, expected));
   refused(read([script(viewer('Owner.Name', '42'))], 'ds_user_id=42', expected));
   refused(read([], 'ds_user_id=42', read([], cookie)));
+});
+
+test('only an account check can bind late sign-in details, and only to the same owner', t => {
+  const read = fixture(t);
+  const initial = read([]);
+  const json = [script(viewer())];
+  const cookie = `ds_user_id=${id}`;
+  const owner = 'owner.name';
+  refused(read(json, cookie, initial));
+  refused(read(json, cookie, initial, 'another'));
+  const bound = read(json, cookie, initial, owner);
+  assert.deepEqual(bound, read(json, cookie));
+  refused(read(json, '', bound, owner));
+  refused(read([], cookie, bound, owner));
+  refused(read([script(viewer(owner, '42'))], 'ds_user_id=42', bound, owner));
 });

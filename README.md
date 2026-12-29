@@ -17,13 +17,15 @@ The extension uses your existing Instagram session. It runs on desktop Chrome 12
 
 ## Install
 
-1. [Download the repository](https://github.com/viktorstiunovs/scrollotter/archive/refs/heads/main.zip) and extract it to a permanent folder. The ready-to-load extension is in `extension/`. For a smaller download, open a successful [GitHub Actions run](https://github.com/viktorstiunovs/scrollotter/actions/workflows/check.yml) and download the `scrollotter-chrome` artifact while signed in. Extract the artifact and the `scrollotter-2.0.1.zip` inside it. Use the folder containing `manifest.json`.
+1. [Download the repository](https://github.com/viktorstiunovs/scrollotter/archive/refs/heads/main.zip) and extract it to a permanent folder. The ready-to-load extension is in `extension/`. For a smaller download, open a successful [GitHub Actions run](https://github.com/viktorstiunovs/scrollotter/actions/workflows/check.yml) and download the `scrollotter-chrome` artifact while signed in. Extract the artifact and the `scrollotter-2.0.2.zip` inside it. Use the folder containing `manifest.json`.
 2. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select that folder. Pin **ScrollOtter** in Chrome’s Extensions menu.
-3. Open [Instagram Home](https://www.instagram.com/) and sign in. Click the otter icon. Select **Reconnect** if necessary, then check the `@handle` shown in the panel. Expand the readable-post count to see where the handle came from and which controls are available.
+3. Open [Instagram Home](https://www.instagram.com/) and sign in. Click the otter icon and check the `@handle` shown in the panel. Expand the readable-post count to see where the handle came from and which controls are available.
+
+The panel connects automatically on Home and your own profile. Refreshing, navigating away or switching tabs stops the current session and clears live consent. When you return, ScrollOtter checks the account again before restoring saved settings and eligible drafts. Use **Reconnect** to retry a failed check or discard unsaved settings.
 
 Account detection works independently of the sidebar and Instagram’s display language when the page provides its signed-in viewer record. If ScrollOtter can’t confirm the active account against the current sign-in or navigation, it limits you to previews and read-only list comparisons. Reading posts and verifying actions are separate checks. They still rely on some English labels, including Like, Follow and the relationship dialogs.
 
-**Upgrading from Social Snoot:** Stop any session and close the panel. Update the files in the loaded `extension/` folder, then click **Reload** in `chrome://extensions`. If you moved the folder, use **Load unpacked** at its new location. Keep the existing installation until you have checked your settings and Activity. Removing the extension erases its local history. The ID `ljdhomolocjlndcipmacggficdfcneeo`, account storage keys and Mac helper protocol are unchanged. Reopen the panel, check your saved provider and grant desktop access if you use it.
+**Updating ScrollOtter or upgrading from Social Snoot:** Stop any session and close the panel. Update the files in the loaded `extension/` folder, then click **Reload** in `chrome://extensions`. If you moved the folder, use **Load unpacked** at its new location. Keep the existing installation until you have checked your settings and Activity. Removing the extension erases its local history. The ID `ljdhomolocjlndcipmacggficdfcneeo`, account storage keys and Mac helper protocol are unchanged. Reopen the panel, check your saved provider and grant desktop access if you use it.
 
 ## First preview
 
@@ -44,7 +46,8 @@ Suggestions, choices and edits can be restored in the same Chrome tab and Instag
 Regular settings are saved for the verified handle when you start a feed session or choose **Rules → Save settings**. They also apply when you run a reviewed selection.
 
 - **Audience:** Creator handles match exactly. Phrases match caption text or an image description, ignoring case. You can require every included phrase and match complete words or hashtags. Exclusions take priority. An age filter skips undated posts. **One post per creator** still permits several actions on that one post.
-- **Like threshold:** Skip posts at or above the specified total. When enabled, hidden, conflicting and rounded counts also skip the post. Zero turns the filter off.
+- **Posts to check:** New accounts start at 20. Existing accounts keep their saved limit. Choose up to 30 to go beyond the first few posts. ScrollOtter scrolls the feed from your current position and waits for more batches. Each distinct readable post counts once, including posts skipped by your filters. The result tells you whether you reached the limit or no new readable posts loaded.
+- **Like threshold:** Review shows the exact number beside the post heart or an explicit like total when available. Skip posts at or above the threshold. When enabled, hidden, conflicting and rounded counts also skip the post. ScrollOtter checks the number again before sending an action. Zero turns the filter off.
 - **Daily limits:** Attempts count even if the outcome is uncertain. Zero disables the action. The counters reset at local midnight. Comment cooldowns use rolling 24-hour days per creator.
 - **Pacing:** The minimum gap applies between live actions across sessions. Extra wait varies the gap up to the displayed maximum. Verification and pauses can take longer.
 - **Working days and hours:** Local time, including the start and excluding the end. Equal times allow the whole day. Monday 22:00–06:00 includes early Tuesday. These controls never schedule an automatic run.
@@ -65,12 +68,12 @@ Rules only supports Like and Save. AI also offers optional Follow and Comment. C
 
 ## Profile cleanup
 
-1. With one Instagram tab open, choose **Open my profile for cleanup**. Once your profile loads, select **Reconnect**. ScrollOtter can show your handle even if it cannot verify the editing controls and exact totals required to compare lists.
-2. Select **Compare followers and following**. ScrollOtter opens both lists, checks exact totals and compares readable handles. This makes no relationship changes.
+1. With one Instagram tab open, choose **Open my profile for cleanup** or go to your own profile. Check the handle at the top of the panel. A signed-in viewer record or explicit account navigation can identify you even if **Edit profile** is missing.
+2. Select **Compare followers and following**. ScrollOtter checks both totals again, waits for late profile details, and opens and scrolls the lists. Comparison makes no relationship changes. If a count is missing or rounded, wait for the full number to load and select **Compare** again. The panel names the control or total it could not verify.
 3. Review **Not following you back**, **Followers you don’t follow** or **Mutual follows**. Select individual accounts or choose **Select up to limit**. Filtering clears the selection. Creators listed in **Skip these creators** are protected.
-4. The live button runs only the selected follow-backs or unfollows. Both lists are rechecked for each target after pacing. An unfollow requires a confirmation dialog naming the target. ScrollOtter stops if the lists disagree, either list is incomplete, or 30 seconds have passed since checking the list the person was absent from. Close any remaining dialog and reconnect before starting over.
+4. The live button runs only the selected follow-backs or unfollows. Both lists are rechecked for each target after pacing. An unfollow requires a confirmation dialog naming the target. ScrollOtter stops if the lists disagree, either list is incomplete, or 30 seconds have passed since checking the list the person was absent from. Close any remaining dialog and compare again before starting over.
 
-Follow-backs share the feed’s daily follow limit. Unfollows have a separate limit. Both respect your working hours, pacing and attempt history. The comparison is a snapshot. Instagram can delay updates, hide accounts or unload rows. Incomplete lists cannot be used for cleanup.
+Follow-backs share the feed’s daily follow limit. Unfollows have a separate limit. Both respect your working hours, pacing and attempt history. The comparison is a snapshot. Each open list must have your profile’s list URL or an explicit link from its control to the dialog. If Instagram hides accounts, unloads earlier rows or leaves the list’s owner unclear, ScrollOtter stops without classifying missing people.
 
 ## Privacy and activity
 

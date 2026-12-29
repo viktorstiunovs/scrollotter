@@ -39,7 +39,7 @@ export function reviewPanel(current: () => Connection | null, busy: () => boolea
     if (account && !account.cleanup && !account.liveReady) {
       selected.disabled = true;
       selected.textContent = 'Preview only';
-      byId('selectionDetail').textContent = 'Reload Instagram Home and reconnect to verify the active account.';
+      byId('selectionDetail').textContent = 'Reload Instagram Home to verify the active account.';
       return;
     }
     selected.textContent = `Run ${count} selected ${count === 1 ? 'action' : 'actions'} live`;
@@ -152,7 +152,9 @@ export function reviewPanel(current: () => Connection | null, busy: () => boolea
       entry.append(element('q', comment));
     }
     activity.append(entry);
-    return (outcome: string) => { result.textContent = outcome; };
+    const likes = post.likes !== null && Number.isSafeInteger(post.likes)
+      ? ` · ${post.likes.toLocaleString()} ${post.likes === 1 ? 'like' : 'likes'}` : '';
+    return (outcome: string) => { result.textContent = outcome + likes; };
   }
 
   function restore(review: { expires: number; items: ReviewItem[] }) {

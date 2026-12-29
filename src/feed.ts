@@ -26,7 +26,7 @@ export function feed(args: PageRequest): PageResult {
     return error('Check the Instagram prompt or error before continuing.');
   }
 
-  const viewer = globalThis.scrollOtterViewer(args.viewer);
+  const viewer = globalThis.scrollOtterViewer(args.viewer, command === 'account' ? args.owner : undefined);
   if ('error' in viewer) return viewer;
   const { accounts, sources } = globalThis.scrollOtterNavigation(viewer.username);
   const identityError = (message: string) => ({ ...error(message), identityError: true });
@@ -75,11 +75,12 @@ export function feed(args: PageRequest): PageResult {
     if (!id || !authorLink || !author || author === owner || /^(Sponsored|Paid partnership.*)$/im.test(text(article))) return;
     if (permalinks.some(([, name]) => name && name.toLowerCase() !== author)) return;
     const controls = buttons(article);
-    const heart = iconButton(controls, ['Like', 'Unlike']);
-    if (!heart?.label || !before(authorLink, heart.button)) return;
-    const like = heart.button;
     const media = all<HTMLImageElement | HTMLVideoElement>(article, 'img, video').find((el) =>
       shown(el) && el.getBoundingClientRect().width >= 180);
+    const firstReply = media && links.find(a => before(media, a) && handle(a));
+    const heart = iconButton(controls.filter(el => !firstReply || before(el, firstReply)), ['Like', 'Unlike']);
+    if (!heart?.label || !before(authorLink, heart.button)) return;
+    const like = heart.button;
     const boundary = media || like;
     const headerLinks = links.filter((a) => before(a, boundary) && handle(a));
     if (!before(authorLink, boundary) || headerLinks.some((a) => handle(a) !== author)) return;
@@ -91,7 +92,7 @@ export function feed(args: PageRequest): PageResult {
     }
     // Comment hearts can have exactly the same label and dimensions. Post
     // actions must precede caption/comment usernames and follow the media.
-    const firstRow = links.find((a) => !header.contains(a) && before(media || authorLink, a) && handle(a));
+    const firstRow = firstReply || links.find((a) => !header.contains(a) && before(authorLink, a) && handle(a));
     if ((media && !before(media, like)) || (firstRow && !before(like, firstRow))) return;
     const bookmark = iconButton(controls.filter((el) =>
       before(like, el) && (!firstRow || before(el, firstRow))
@@ -117,12 +118,51 @@ export function feed(args: PageRequest): PageResult {
     }
     const description = media instanceof HTMLImageElement ? media.alt : '';
     // Only exact post counts. Rounded values, views and "N others" are not totals.
-    const totals = new Set<number>();
+    const totals = new Set<number | null>();
+    const count = (value: string) => globalThis.scrollOtterCount(value.replace(/\s+likes?$/i, ''));
     for (const el of all(article, 'a, span, [aria-label]')) {
-      if (!before(like, el) || (firstRow && !before(el, firstRow)) || !shown(el) || (firstRow && el.contains(firstRow))) continue;
-      const label = el.getAttribute('aria-label') || text(el);
-      const match = label.trim().match(/^(\d{1,3}(?:,\d{3})+|\d+)\s+likes?$/i);
-      if (match) totals.add(Number(match[1].replaceAll(',', '')));
+      if (!before(like, el) || (firstRow && !before(el, firstRow)) || (firstRow && el.contains(firstRow))) continue;
+      for (const label of [text(el), el.getAttribute('aria-label')?.trim()]) {
+        if (label && /^\p{Nd}[\p{Nd},.٬\s]*[KMB]?\s+likes?$/iu.test(label)) totals.add(shown(el) ? count(label) : null);
+      }
+    }
+    function readHeart(el: HTMLElement) {
+      for (const node of [el, ...all(el, '*')]) {
+        const values = [node.getAttribute('aria-label')?.trim(), node.getAttribute('title')?.trim()];
+        if (node === el) values.push(text(el));
+        if (!shown(node) && getComputedStyle(node).display !== 'contents' &&
+            [node.textContent, ...values].some(value => value && /\p{Nd}/u.test(value))) totals.add(null);
+        for (const value of values) {
+          if (value && !/^(?:like|unlike)$/i.test(value)) totals.add(count(value));
+        }
+      }
+    }
+    readHeart(like);
+    // Check the whole gap up to the next action. Two different totals are unsafe.
+    const nextIcon = all(article, '[aria-label]').find(el => shown(el) && before(like, el) && !like.contains(el) &&
+      (!firstRow || before(el, firstRow)) && /^(comment|share|share post|send|repost)$/i.test(el.getAttribute('aria-label') || ''));
+    const nextAction = nextIcon?.closest('button, [role=button], a[href]') ?? nextIcon;
+    for (let node: HTMLElement | null = like; nextAction && node && node !== article && !node.contains(nextAction);
+      node = node.parentElement) {
+      for (let sibling = node.nextSibling; sibling; sibling = sibling.nextSibling) {
+        if (sibling.contains(nextAction)) {
+          if (sibling !== nextAction) {
+            const prefix = document.createRange();
+            prefix.setStart(sibling, 0);
+            prefix.setEndBefore(nextAction);
+            const fragment = prefix.cloneContents();
+            if (/\p{Nd}/u.test(fragment.textContent || '') || all(fragment, '[aria-label], [title]').some(el =>
+              /\p{Nd}/u.test(`${el.getAttribute('aria-label')} ${el.getAttribute('title')}`))) totals.add(null);
+          }
+          break;
+        }
+        if (sibling instanceof HTMLElement && !sibling.querySelector('svg, img, video, a:not([href$="/liked_by/"])') &&
+            (!(sibling instanceof HTMLAnchorElement) || path(sibling).endsWith('/liked_by/'))) {
+          readHeart(sibling);
+        } else if (sibling.nodeType === Node.TEXT_NODE && sibling.textContent?.trim()) {
+          totals.add(count(sibling.textContent.trim()));
+        } else if (sibling instanceof Element) totals.add(null);
+      }
     }
     const post = {
       id, author, caption, description, likes: only([...totals]),
@@ -147,15 +187,24 @@ export function feed(args: PageRequest): PageResult {
     }
     return { owner, viewer, liveReady, sources: [...sources], loaded: articles.length, readable: readable.length, counts };
   }
-  if (!articles.length && command !== 'locate') return error('No posts found. Wait for the home feed to load and try again.');
   if (command === 'next') {
+    // Home can scroll inside a pane while the page itself stays fixed.
+    let scroller = document.scrollingElement ?? document.documentElement;
+    for (let el = articles.at(-1)?.parentElement ?? document.querySelector<HTMLElement>('main, [role=main]');
+      el && el !== document.scrollingElement; el = el.parentElement) {
+      if (el.scrollHeight > el.clientHeight && /^(auto|scroll|overlay)$/.test(getComputedStyle(el).overflowY)) {
+        scroller = el;
+        break;
+      }
+    }
+    const top = Math.max(80, scroller.getBoundingClientRect().top);
     const next = posts.find(({ article, post }) =>
-      article.getBoundingClientRect().bottom > 80 && !args.seen.includes(post.id)
+      article.getBoundingClientRect().bottom > top && !args.seen.includes(post.id)
     );
     if (!next) {
-      if (!posts.length && !args.seen.length) return error('Could not read the feed. Check the language and post controls.');
-      window.scrollBy(0, innerHeight * 0.8);
-      return { waiting: true };
+      const previous = scroller.scrollTop;
+      scroller.scrollBy({ top: scroller.clientHeight * 0.8, behavior: 'instant' });
+      return { waiting: true, moved: scroller.scrollTop > previous };
     }
     next.article.scrollIntoView({ block: 'center', behavior: 'instant' });
     return { post: next.post };

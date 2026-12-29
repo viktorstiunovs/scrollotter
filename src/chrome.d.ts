@@ -7,6 +7,8 @@ interface ExtensionStorage {
 interface BrowserTab {
   id?: number;
   url?: string;
+  pendingUrl?: string;
+  windowId: number;
   active: boolean;
 }
 interface ScriptTarget { tabId: number; documentIds?: string[] }
@@ -15,6 +17,8 @@ declare const chrome: {
   storage: { local: ExtensionStorage; session: ExtensionStorage };
   sidePanel: { setPanelBehavior(behavior: { openPanelOnActionClick: boolean }): Promise<void> };
   runtime: {
+    sendMessage(message: string): Promise<unknown>;
+    onMessage: { addListener(callback: (message: unknown, sender: { tab?: BrowserTab; documentId?: string }) => void): void };
     sendNativeMessage(host: string, message: object): Promise<unknown>;
     getManifest(): { version: string };
   };

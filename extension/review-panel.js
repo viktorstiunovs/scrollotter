@@ -27,7 +27,7 @@ export function reviewPanel(current, busy, onDiscard) {
         if (account && !account.cleanup && !account.liveReady) {
             selected.disabled = true;
             selected.textContent = 'Preview only';
-            byId('selectionDetail').textContent = 'Reload Instagram Home and reconnect to verify the active account.';
+            byId('selectionDetail').textContent = 'Reload Instagram Home to verify the active account.';
             return;
         }
         selected.textContent = `Run ${count} selected ${count === 1 ? 'action' : 'actions'} live`;
@@ -148,7 +148,9 @@ export function reviewPanel(current, busy, onDiscard) {
             entry.append(element('q', comment));
         }
         activity.append(entry);
-        return (outcome) => { result.textContent = outcome; };
+        const likes = post.likes !== null && Number.isSafeInteger(post.likes)
+            ? ` · ${post.likes.toLocaleString()} ${post.likes === 1 ? 'like' : 'likes'}` : '';
+        return (outcome) => { result.textContent = outcome + likes; };
     }
     function restore(review) {
         setExpiry(review.expires);

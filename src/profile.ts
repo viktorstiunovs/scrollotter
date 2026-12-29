@@ -3,8 +3,9 @@ import type { PageRequest, PageResult, Counts, ListKind } from './types.js';
 // Injected only on the owner's profile. Never use feed suggestions as relationship evidence.
 export function profile(args: PageRequest): PageResult {
   const command = args.command;
-  const all = <T extends HTMLElement = HTMLElement>(root: ParentNode, selector: string) => [...root.querySelectorAll<T>(selector)].filter((el) =>
-    el.checkVisibility({ visibilityProperty: true, opacityProperty: true }));
+  const visible = (el: Element) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+  const shown = (el: Element) => visible(el) || (getComputedStyle(el).display === 'contents' && [...el.children].some(visible));
+  const all = <T extends HTMLElement = HTMLElement>(root: ParentNode, selector: string) => [...root.querySelectorAll<T>(selector)].filter(shown);
   const one = <T>(items: T[]): T | null => items.length === 1 ? items[0] : null;
   const text = (el: HTMLElement) => (el.innerText ?? el.textContent ?? '').trim();
   const anchors = (root: ParentNode) => all<HTMLAnchorElement>(root, 'a[href]');
@@ -18,42 +19,88 @@ export function profile(args: PageRequest): PageResult {
       !owner || (command !== 'account' && args.owner !== owner)) {
     return { ...fail('Open your own Instagram profile and reconnect.'), identityError: true };
   }
-  const viewer = globalThis.scrollOtterViewer(args.viewer);
+  const viewer = globalThis.scrollOtterViewer(args.viewer, command === 'account' ? args.owner : undefined);
   if ('error' in viewer) return viewer;
-  const { accounts, sources } = globalThis.scrollOtterNavigation(owner);
+  const kinds = ['followers', 'following'] as const;
+  const excluded = 'article, [role=article], nav, [role=navigation], aside, [role=complementary], [role=dialog], [role=alertdialog], dialog[open]';
+  const controls = [...document.querySelectorAll<HTMLElement>('a[href], button, [role=button], [role=link]')].filter(el =>
+    !el.closest(excluded) && shown(el));
+  const links = controls.filter((el): el is HTMLAnchorElement => el instanceof HTMLAnchorElement);
+  const routed = (kind: ListKind) => links.filter(a => path(a) === `/${owner}/${kind}`);
+  const ownEdit = links.some(a => {
+    const region = a.closest('main, [role=main]');
+    return region && path(a) === '/accounts/edit' && kinds.every(kind => routed(kind).length === 1 && region.contains(routed(kind)[0]));
+  });
+  const { accounts, sources } = globalThis.scrollOtterNavigation(viewer.username || (ownEdit ? owner : null));
   if ((viewer.username && viewer.username !== owner) || [...accounts].some(name => name !== owner)) {
     return { ...fail('The profile and signed-in account disagree. Reload Instagram and reconnect.'), identityError: true };
+  }
+  if (!viewer.username && !ownEdit && !sources.size) {
+    return { ...fail('Open your own Instagram profile.'), identityError: true, waitingForProfile: true };
   }
   const liveReady = (viewer.username === owner && viewer.hasCookie) || sources.size > 0;
   if (!liveReady && (command === 'click' || command === 'confirm' || command === 'verify')) {
     return { ...fail('Cannot verify the active account for live actions. Reload your profile and reconnect.'), identityError: true };
-  }
-  const header = one(all(document, 'main header, [role=main] header').filter((el) =>
-    anchors(el).some((a) => path(a) === '/accounts/edit')));
-  if (!viewer.username && (!header || !['followers', 'following'].every(kind =>
-    anchors(header).some(a => path(a) === `/${owner}/${kind}`)))) {
-    return { ...fail('Open your own Instagram profile and reconnect.'), identityError: true };
   }
   if (all(document, '[role=alert], [role=status], [aria-live=assertive]').some((el) =>
       /restrict|blocked|try again|failed|error|limit|slow down|couldn.t|suspicious/i.test(text(el)))) {
     return fail('Check the Instagram notice before continuing.');
   }
   const dialogs = all(document, '[role=dialog], [role=alertdialog], dialog[open]');
-  if (command === 'account' && dialogs.length) return fail('Close the open dialog, then reconnect on your profile.');
-  // Identifying the owner does not depend on being able to compare both lists.
+  if (command === 'account' && dialogs.length) return fail('Close the open dialog on your profile, then try again.');
   const unavailable = (message: string) => command === 'account'
-    ? { owner, viewer, liveReady, cleanup: true as const, counts: null } : fail(message);
-  if (!header) return unavailable('Open your own profile with its editing controls and reconnect.');
-  const lists = {} as Record<ListKind, HTMLAnchorElement>;
+    ? { owner, viewer, liveReady, cleanup: true as const, counts: null, unavailable: message } : fail(message);
+  const lists = {} as Record<ListKind, HTMLElement>;
   const counts = {} as Counts;
-  for (const kind of ['followers', 'following'] as const) {
-    const link = one(anchors(header).filter((a) => path(a) === `/${owner}/${kind}`));
-    if (!link) return unavailable('Both profile list links must be visible. Refresh your profile and reconnect.');
-    const numbers = [text(link), link.title, ...all(link, '[title]').map((el) => el.title)]
-      .map((value) => value.trim().match(/^(\d{1,3}(?:,\d{3})+|\d+)(?:\s+(?:followers?|following))?$/i)?.[1])
-      .filter((value): value is string => Boolean(value)).map((value) => Number(value.replaceAll(',', '')));
-    const count = one([...new Set(numbers)]);
-    if (count === null || !Number.isSafeInteger(count)) return unavailable(`Cannot verify the exact ${kind} count. No cleanup actions available.`);
+  const labels = { followers: /^(?:followers?|seguidor(?:es)?)$/i, following: /^(?:following|seguidos)$/i };
+  const stat = (value: string) => value.trim().match(/^(?:(\p{L}+)\s*)?(\p{Nd}[\p{Nd}.,٬\s]*[KMB]?)\s*(\p{L}+)?$/iu);
+  // A suggested account can have the same pair of buttons as the owner.
+  const ownerStat = (el: HTMLElement) => {
+    const region = el.closest('header, section, [role=region]');
+    if (!region?.closest('main, [role=main]') || el.closest('a[href]')) return false;
+    const headings = all(region, 'h1, h2, [role=heading]').map(h => text(h).toLowerCase().replace(/^@/, ''));
+    const local = anchors(region);
+    if (local.some(a => /^\/[\w.]+(?:\/(?:followers|following))?$/.test(path(a)) && path(a).split('/')[1] !== owner)) return false;
+    return headings.includes(owner) || local.some(a => path(a) === '/accounts/edit');
+  };
+  function agrees(value: string, count: number) {
+    const match = value.match(/^(\d+)(?:[.,](\d+))?\s*([KMB])$/i);
+    if (!match) return false;
+    const scale = 1000 ** ('KMB'.indexOf(match[3].toUpperCase()) + 1);
+    const fraction = match[2] || '';
+    const units = count / scale * 10 ** fraction.length;
+    const displayed = Number(match[1] + fraction);
+    return count >= scale && (Math.round(units) === displayed || Math.floor(units) === displayed);
+  }
+  for (const kind of kinds) {
+    const byPath = routed(kind);
+    // On some profiles the statistics are buttons, without links or an Edit profile header.
+    const link = one(byPath.length ? byPath : controls.filter(el => !(el instanceof HTMLAnchorElement) &&
+      [label(el), text(el)].some(value => {
+        const parts = stat(value);
+        return labels[kind].test(value) || (parts && labels[kind].test(parts[1] || parts[3]));
+      }) && ownerStat(el)));
+    if (!link) return unavailable(`Cannot identify a unique ${kind} control on your profile.`);
+    const numbers = new Set<number | null>();
+    const rounded: string[] = [];
+    // A compact layout may place the number just outside the link in the same list item.
+    const item = link.closest<HTMLElement>('li, [role=listitem]');
+    const region = item && labels[kind].test(text(link)) && controls.filter(el => item.contains(el)).length === 1 ? item : link;
+    for (const node of [region, ...all(region, '[title], [aria-label]')]) {
+      for (const value of [node === region ? text(node) : '', node.title, node.getAttribute('aria-label') || '']) {
+        if (!value || !/\p{Nd}/u.test(value)) continue;
+        const parts = stat(value);
+        if (!parts || (parts[1] && parts[3]) || ((parts[1] || parts[3]) && !labels[kind].test(parts[1] || parts[3]))) {
+          numbers.add(null);
+        } else if (/[KMB]$/i.test(parts[2])) rounded.push(parts[2]);
+        else numbers.add(globalThis.scrollOtterCount(parts[2]));
+      }
+    }
+    const count = one([...numbers]);
+    if (count === null || rounded.some(value => !agrees(value, count))) {
+      return unavailable(`Cannot verify the exact ${kind} total. Rounded or conflicting totals are unsafe for comparison.`);
+    }
+    if (count && link.matches(':disabled, [aria-disabled=true]')) return unavailable(`The ${kind} control is disabled on Instagram.`);
     lists[kind] = link;
     counts[kind] = count;
   }
@@ -61,6 +108,8 @@ export function profile(args: PageRequest): PageResult {
   if (!('kind' in args) || !['open', 'read', 'close', 'click', 'confirm', 'verify'].includes(command)) return fail('Invalid profile request.');
   const { kind } = args;
   if (kind !== 'followers' && kind !== 'following') return fail('Invalid profile request.');
+  const route = location.pathname.split('/')[2];
+  if (route && route !== kind) return fail('A different relationship list is open. Close it and compare again.');
   if (command === 'open') {
     if (dialogs.length) return fail('Close the open dialog and scan again.');
     lists[kind].click();
@@ -68,13 +117,22 @@ export function profile(args: PageRequest): PageResult {
   }
   if ('action' in args && (args.action === 'follow' ? kind !== 'followers' :
       args.action !== 'unfollow' || kind !== 'following')) return fail('Invalid profile request.');
-  const list = one(dialogs.filter((el) => text(el).split('\n')[0].trim().toLowerCase() === kind));
+  const list = one(dialogs.filter(el => {
+    const titles = [el.getAttribute('aria-label'), ...all(el, 'h1, h2, h3, [role=heading]').map(text), text(el).split('\n')[0]];
+    const matches = kinds.filter(type => titles.some(value => value && labels[type].test(value.trim())));
+    return one(matches) === kind;
+  }));
+  const controlled = lists[kind].getAttribute('aria-controls');
+  if (list && (controlled ? !list.contains(document.getElementById(controlled)) : route !== kind)) {
+    return fail(`Cannot verify that the ${kind} list belongs to @${owner}. Close it and compare again.`);
+  }
+  const busy = '[role=progressbar], [aria-busy=true]';
+  const loading = list && (list.matches(busy) || all(list, busy).length);
   if (list && command !== 'close') {
     if (/^(suggested for you|suggestions for you|discover people|see all suggestions)$/im.test(text(list))) {
       return fail('Instagram mixed suggestions into the list. Cannot verify every relationship.');
     }
-    if (all(list, '[role=progressbar], [aria-busy=true]').length) {
-      if (command === 'read') return { waiting: true };
+    if (loading && command !== 'read') {
       if (command === 'verify') return { confirmed: false };
       return fail('The relationship list is still loading. Close it and compare again.');
     }
@@ -89,37 +147,44 @@ export function profile(args: PageRequest): PageResult {
   const promptError = 'Cannot verify the unfollow prompt. Check Instagram.';
   if (!list || dialogs.length !== (command === 'confirm' ? 2 : 1)) {
     if (command === 'confirm') return fail(promptError);
-    if (!dialogs.length && command === 'read') return { waiting: true };
+    if (command === 'read' && (!dialogs.length || (dialogs.length === 1 && !list &&
+        (dialogs[0].matches(busy) || all(dialogs[0], busy).length)))) return { waiting: true };
     if (args.command === 'verify' && 'author' in args && dialogs.length <= 2 && dialogs.some(d => text(d).includes(`@${args.author}`))) {
       return { confirmed: false };
     }
     return fail('Unexpected Instagram dialog. Close it and scan again.');
   }
   if (command === 'close') {
-    const close = one(buttons(list).filter((el) => label(el) === 'Close' || el.querySelector('[aria-label="Close"]')));
+    const close = one(buttons(list).filter(el => /^(close|cerrar)$/i.test(label(el)) ||
+      el.querySelector('[aria-label="Close" i], [aria-label="Cerrar" i]')));
     if (!close) return fail('Cannot close the list. Close it manually and scan again.');
     close.click();
     return { closed: true };
   }
-  const links = anchors(list).filter((a) => /^\/[\w.]{1,30}$/.test(path(a)) &&
+  const rows = anchors(list).filter((a) => /^\/[\w.]{1,30}$/.test(path(a)) &&
     text(a).toLowerCase().replace(/^@/, '') === path(a).slice(1));
-  const names = links.map(a => path(a).slice(1));
+  const names = rows.map(a => path(a).slice(1));
   if (names.length !== new Set(names).size || names.includes(owner)) {
     return fail('Ambiguous relationship list. Close it and compare again.');
   }
   if (command === 'read') {
+    let moved = false;
     if (names.length !== counts[kind]) {
-      const scroller = [list, ...all(list, 'div, ul')].find((el) =>
-        /auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight);
-      if (scroller) scroller.scrollTop = scroller.scrollHeight;
+      const scroller = [...all(list, 'div, ul, section, [role=list]'), list].find(el =>
+        (!rows.length || el.contains(rows[0])) && /auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight);
+      if (scroller) {
+        const previous = scroller.scrollTop;
+        scroller.scrollBy({ top: scroller.clientHeight * 0.85, behavior: 'instant' });
+        moved = scroller.scrollTop > previous;
+      }
     }
-    return { names, counts };
+    return loading ? { waiting: true, moved } : { names, counts, moved };
   }
   if (!('author' in args) || !('action' in args) || !('following' in args)) return fail('Invalid profile request.');
   const { author, action } = args;
   if (!['follow', 'unfollow'].includes(action) || author === owner || !/^[\w.]{1,30}$/.test(author)) return fail('Invalid profile request.');
   if (command !== 'verify' && names.length !== counts[kind]) return fail('Incomplete relationship list. Compare again.');
-  const link = one(links.filter((a) => path(a) === `/${author}`));
+  const link = one(rows.filter((a) => path(a) === `/${author}`));
   let control;
   for (let row = link?.parentElement; row && row !== list; row = row.parentElement) {
     if (anchors(row).some((a) => path(a) !== `/${author}`)) break;

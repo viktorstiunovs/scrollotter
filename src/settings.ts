@@ -2,7 +2,7 @@ import { handles } from './rules.js';
 import type { Settings } from './types.js';
 
 export const defaults: Settings = {
-  provider: 'rules', interests: '', limit: 5, aiLimit: 5,
+  provider: 'rules', interests: '', limit: 20, aiLimit: 5,
   like: true, save: false, follow: false, comment: false,
   likeCap: 20, saveCap: 10, followCap: 5, commentCap: 5, unfollowCap: 5,
   gap: 10, extra: 0, from: '00:00', until: '00:00', weekdays: [0, 1, 2, 3, 4, 5, 6],

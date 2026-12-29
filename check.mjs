@@ -105,9 +105,10 @@ try {
   const seed = (owner = 'owner') => panel.evaluate((owner) => chrome.storage.local.set({
     [`settings:${owner}`]: { provider: 'apple', like: true, follow: true, comment: true, interests: 'Practical filmmaking' },
   }), owner);
-  await click('connect');
+  // Bringing Home to the front attaches without a manual reconnect.
   await panel.locator('#start:enabled').waitFor({ timeout: 4000 });
   assert.equal(await panel.locator('#account').innerText(), '@owner');
+  assert.equal(await panel.inputValue('#limit'), '20');
   assert.match(await panel.locator('#readiness').innerText(), /1 of 1/);
   assert.equal(await panel.inputValue('#provider'), 'rules');
   assert.equal(await panel.isChecked('#like'), true);
@@ -129,6 +130,50 @@ try {
   assert.deepEqual(await panel.evaluate(() => window.nativeCalls), []);
   assert.equal(await panel.evaluate(() => chrome.permissions.contains({ permissions: ['nativeMessaging'] })), false);
   await view('run');
+  // Scroll a pane that only mounts a new batch after reaching its bottom.
+  await panel.selectOption('#limit', '10');
+  await feed.evaluate(() => {
+    const pane = document.querySelector('main');
+    pane.style.cssText = 'height:380px;overflow-y:auto;overflow-anchor:none';
+    const template = document.querySelector('article');
+    template.style.minHeight = '380px';
+    const loader = document.createElement('div');
+    loader.style.height = '620px';
+    pane.replaceChildren(loader);
+    let loaded = 0;
+    function append(size) {
+      for (let i = 0; i < size; i++) {
+        const post = template.cloneNode(true);
+        post.querySelector('time').parentNode.href = `/p/batch${++loaded}/`;
+        loader.before(post);
+      }
+    }
+    append(3);
+    let pending = false;
+    pane.onscroll = () => {
+      if (pending || loaded === 10 || pane.scrollTop + pane.clientHeight < pane.scrollHeight - 1) return;
+      pending = true;
+      setTimeout(() => {
+        if (loaded === 7) {
+          pane.replaceChildren(loader);
+          pane.scrollTop = 0;
+        }
+        append(loaded === 3 ? 4 : 3);
+        pending = false;
+      }, loaded === 3 ? 3200 : 100);
+    };
+  });
+  assert.match(await finish(), /Post limit reached.*Checked 10 posts/);
+  assert.equal(await panel.locator('#activity li').count(), 10);
+  assert.deepEqual(await feed.evaluate(() => [window.scrollY, document.querySelectorAll('article').length]), [0, 3]);
+  assert.deepEqual(await actions(), []);
+  await click('discard');
+  await panel.getByText('Review discarded.').waitFor();
+  await click('live');
+  await feed.reload();
+  await panel.waitForFunction(() => !document.querySelector('#start').disabled && !document.querySelector('#live').checked);
+  assert.equal(await panel.inputValue('#limit'), '10');
+  await panel.selectOption('#limit', '1');
   await panel.selectOption('#provider', 'browser');
   await panel.fill('#interests', 'Practical filmmaking');
   await panel.getByText('Chrome needs to download a local model. This can take several GB.').waitFor();
@@ -309,7 +354,6 @@ try {
   await panel.evaluate(() => { delete window.tryAction; delete window.tryDraft; });
   await feed.setViewportSize({ width: 360, height: 800 });
   await feed.reload();
-  await click('connect');
   await panel.locator('#start:enabled').waitFor();
   // The compact rail can use ordinary divs. A nearby avatar alone is not proof of ownership.
   await feed.evaluate(() => {
@@ -401,7 +445,6 @@ try {
   await panel.locator('#start:enabled').waitFor();
   assert.match(await panel.locator('#readiness').innerText(), /0 of 1/);
   await feed.reload();
-  await click('connect');
   await panel.locator('#start:enabled').waitFor();
   await view('rules');
   await panel.locator('#timing summary').click();
@@ -429,8 +472,8 @@ try {
   assert.equal(await feed.locator('form').evaluate((el) => el.previousElementSibling.innerText), `owner ${decision.comment}`);
   const reset = async () => {
     await feed.reload();
-    await click('connect');
     await panel.locator('#start:enabled').waitFor();
+    assert.equal(await panel.isChecked('#live'), false);
   };
   await reset();
   await click('live');
@@ -444,6 +487,15 @@ try {
     chrome.runtime.sendNativeMessage = async (_, data) => data.probe ? { ready: true }
       : new Promise((resolve) => { window.release = () => resolve(reply); });
   }, decision);
+  // A refresh cancels the pending decision and returns in preview mode.
+  await click('live');
+  await click('start');
+  await panel.waitForFunction(() => window.release, null, { polling: 50 });
+  await feed.reload();
+  await panel.locator('#start:enabled').waitFor();
+  await panel.evaluate(() => { window.release(); delete window.release; });
+  assert.equal(await panel.isChecked('#live'), false);
+  assert.deepEqual(await actions(), []);
   await click('live');
   await click('start');
   await panel.waitForFunction(() => window.release, null, { polling: 50 });
@@ -618,7 +670,7 @@ try {
   await click('connect');
   await panel.waitForFunction(() => window.completeRead, null, { polling: 50 });
   await panel.bringToFront();
-  await panel.getByText('Reconnect to verify account').waitFor();
+  await panel.getByText('Not connected', { exact: true }).waitFor();
   await panel.evaluate(() => window.completeRead());
   assert.equal(await panel.locator('#activity textarea').count(), 0);
   await screenshot('disconnected');
@@ -729,9 +781,19 @@ try {
   await panel.locator('#start:enabled').waitFor();
   assert.equal(await panel.locator('#reviewCount').textContent(), '');
 
-  await feed.reload();
-  await click('connect');
-  await panel.locator('#start:enabled').waitFor();
+  // Instagram can switch pages and accounts without loading a new document.
+  await feed.evaluate(() => history.pushState({}, '', '/second/'));
+  await panel.locator('#cleanup').waitFor();
+  assert.equal(await panel.locator('#account').innerText(), '@second');
+  await feed.evaluate(() => {
+    document.querySelector('nav a').href = '/owner/';
+    history.pushState({}, '', '/');
+  });
+  await panel.locator('#feedOptions').waitFor();
+  assert.equal(await panel.locator('#account').innerText(), '@owner');
+  assert.equal(await panel.inputValue('#includeAuthors'), '@CREATOR');
+  assert.equal(await panel.isChecked('#live'), false);
+  await reset();
   for (const command of ['draft', 'click']) {
     await assert.rejects(panel.evaluate(async command => {
       const { connect } = await import('./session.js');
@@ -767,6 +829,69 @@ try {
   assert.match(await panel.locator('#range').innerText(), /2 to 6/);
   await click('saveRules');
   await panel.locator('#run').waitFor();
+  await feed.evaluate(() => {
+    window.originalCountArticle = document.querySelector('article');
+    const article = window.originalCountArticle.cloneNode(true);
+    window.originalCountArticle.replaceWith(article);
+    const heart = article.querySelector('[role=button]');
+    const save = heart.nextElementSibling;
+    const row = document.createElement('div');
+    row.id = 'count-row';
+    heart.replaceWith(row);
+    save.remove();
+  });
+  const readInlineCount = async (heart, expected, extra = '') => {
+    await feed.evaluate(({ heart, extra }) => {
+      document.querySelector('#count-row').innerHTML = `${heart}
+        <button><svg aria-label="Comment" width="24" height="24"></svg></button><span>13</span>
+        <button><svg aria-label="Share" width="24" height="24"></svg></button><span>34</span>
+        <button><svg aria-label="Save" width="24" height="24"></svg></button>${extra}`;
+    }, { heart, extra });
+    const likes = await panel.evaluate(async () => {
+      const { connect } = await import('./session.js');
+      const { call, owner } = await connect();
+      return (await call('next', { owner, seen: [] })).post.likes;
+    });
+    assert.equal(likes, expected, heart);
+  };
+  const glyph = '<svg aria-label="Like" width="24" height="24"></svg>';
+  await readInlineCount(`<div><button>${glyph}</button><span>318</span></div>`, 318);
+  await panel.selectOption('#provider', 'rules');
+  await panel.check('#like');
+  assert.match(await finish(), /Preview complete/);
+  assert.match(await panel.locator('#activity').innerText(), /Preview: like.*318 likes/);
+  assert.deepEqual(await actions(), []);
+  await view('run');
+  await panel.selectOption('#provider', 'codex');
+  await readInlineCount(`<div><button>${glyph}</button><span>318</span><span>319</span></div>`, null);
+  await readInlineCount(`<div><button>${glyph}<span>318</span></button><span>319</span></div>`, null);
+  await readInlineCount(`<button>${glyph}318</button><div><span>319</span><button aria-label="Comment"></button></div>`, null);
+  await readInlineCount(`<button>${glyph}318</button><div><span aria-label="319"></span><button aria-label="Comment"></button></div>`, null);
+  await readInlineCount(`<button>${glyph}<span style="opacity:0">318</span></button>`, null);
+  await readInlineCount(`<div><button>${glyph}</button>318</div>`, 318);
+  await readInlineCount(`<button>${glyph}<span>1,200</span></button>`, 1200);
+  await readInlineCount(`<button>${glyph}<span>1 234</span></button>`, 1234);
+  await readInlineCount(`<div><button>${glyph}</button><button aria-label="318 likes">318</button></div>`, 318);
+  await readInlineCount(`<div><button>${glyph}</button><span aria-label="319 likes">318</span></div>`, null);
+  await readInlineCount(`<div><button>${glyph}</button><span hidden>318</span></div>`, null);
+  await readInlineCount(`<div><button>${glyph}</button><span>1.1K</span></div>`, null);
+  await readInlineCount(`<div><button>${glyph}</button><span>318 others</span></div>`, null);
+  await readInlineCount(`<button>${glyph}</button>`, null, '<span>318 views</span>');
+  await readInlineCount(`<div><button>${glyph}</button><span>318</span></div>`, null, '<span>319 likes</span>');
+  await readInlineCount(`<div><button>${glyph}</button><span>318</span></div>`, null, '<span>1.1K likes</span>');
+  await readInlineCount(`<div><button>${glyph}</button><span>318</span></div>`, null, '<span hidden>318 likes</span>');
+  await readInlineCount(`<div><button>${glyph}</button><span>1,100</span></div>`, 1100);
+  await panel.evaluate(async () => {
+    const { connect } = await import('./session.js');
+    window.countSession = await connect();
+    window.countPost = (await window.countSession.call('next', { owner: window.countSession.owner, seen: [] })).post;
+  });
+  await feed.locator('#count-row span').first().evaluate(el => { el.textContent = '1,201'; });
+  await assert.rejects(panel.evaluate(async () => {
+    const { call, owner } = window.countSession;
+    return call('click', { owner, post: window.countPost, action: 'like', comment: '', skipLikes: 1200 });
+  }), /like count changed or is hidden/);
+  await feed.evaluate(() => document.querySelector('article').replaceWith(window.originalCountArticle));
   await feed.locator('[role=button]').evaluate((el) => el.insertAdjacentHTML('afterend', '<span id="likes">1,200 likes</span>'));
   assert.match(await finish(), /Preview complete/);
   assert.match(await panel.locator('#activity').innerText(), /like threshold/);
@@ -795,21 +920,27 @@ try {
   assert.deepEqual(await panel.evaluate(() => window.calls), ['codex']);
   await view('run');
   await panel.evaluate(() => chrome.storage.local.clear());
-  await context.route('https://www.instagram.com/owner/', (route) => route.fulfill({
-    contentType: 'text/html', body: `
+  const profilePage = `
     <nav><a href="/owner/">Profile</a></nav>
     <main><header><a href="/accounts/edit/">Edit profile</a>
-    <a href="/owner/followers/">2 followers</a><a href="/owner/following/">2 following</a></header></main>
+    <a href="/owner/followers/" aria-controls="followers-list">2 followers</a><a href="/owner/following/" aria-controls="following-list">2 following</a></header></main>
     <script>
       window.actions = [];
       const users = { followers: ['mutual', 'fan'], following: ['mutual', 'outgoing'] };
       document.querySelectorAll('header a[href^="/owner/"]').forEach((a) => a.onclick = (event) => {
         event.preventDefault();
         const kind = a.pathname.split('/')[2];
+        if (window.lazyLists) history.pushState({}, '', a.pathname);
         const modal = document.createElement('div');
         modal.setAttribute('role','dialog');
+        modal.id = kind + '-list';
         modal.innerHTML = '<h2>' + kind + '</h2><button aria-label="Close">Close</button>';
-        modal.querySelector('button').onclick = () => modal.remove();
+        modal.querySelector('button').onclick = () => {
+          modal.remove();
+          if (window.lazyLists) history.pushState({}, '', '/owner/');
+        };
+        const people = document.createElement('section');
+        modal.append(people);
         for (const name of users[kind]) {
           const row = document.createElement('div');
           row.innerHTML = '<a href="/' + name + '/">' + name + '</a><button>' +
@@ -831,14 +962,71 @@ try {
               document.body.append(ask);
             }
           };
-          modal.append(row);
+          people.append(row);
+        }
+        if (window.lazyLists) {
+          modal.prepend(modal.querySelector('button'));
+          people.style.cssText = 'height:48px;overflow-y:auto';
+          people.firstElementChild.style.height = '100px';
+          const last = people.lastElementChild;
+          last.remove();
+          people.onscroll = () => {
+            people.onscroll = null;
+            people.append(last);
+          };
         }
         document.body.append(modal);
       });
-    </script>`,
-  }));
+    </script>`;
+  let profileGate;
+  await context.route('https://www.instagram.com/owner/', async route => {
+    await profileGate;
+    await route.fulfill({ contentType: 'text/html', body: profilePage });
+  });
   await click('openProfile');
   await feed.waitForURL('https://www.instagram.com/owner/');
+  await panel.locator('#cleanup').waitFor();
+  assert.equal(await panel.locator('#start').isEnabled(), true);
+  assert.match(await panel.locator('#totals').innerText(), /2 followers · 2 following/);
+  const slowProfileReload = async () => {
+    const release = Promise.withResolvers();
+    profileGate = release.promise;
+    const loading = feed.reload();
+    try {
+      await panel.getByText('Not connected', { exact: true }).waitFor({ timeout: 5000 });
+      await panel.waitForFunction(() => document.getElementById('stop').hidden, null, { timeout: 2000 });
+      assert.equal(await panel.locator('#start').isDisabled(), true);
+    } finally {
+      release.resolve();
+      profileGate = undefined;
+      await loading;
+    }
+    await panel.locator('#cleanup').waitFor();
+  };
+  // Reload must stop cleanup even while the old document is still displayed.
+  await click('start');
+  await feed.locator('[role=dialog]').waitFor();
+  await click('pause');
+  await slowProfileReload();
+  assert.equal(await panel.locator('#people input').count(), 0);
+  // An old attachment completing after the new page cannot publish stale settings.
+  await panel.evaluate(() => {
+    const read = chrome.storage.local.get.bind(chrome.storage.local);
+    chrome.storage.local.get = async () => {
+      chrome.storage.local.get = read;
+      await new Promise(resolve => { window.completeSettings = resolve; });
+      return { 'settings:owner': { limit: 3 } };
+    };
+  });
+  await click('connect');
+  await panel.waitForFunction(() => window.completeSettings, null, { polling: 50 });
+  await slowProfileReload();
+  await panel.evaluate(() => window.completeSettings());
+  assert.equal(await panel.inputValue('#limit'), '20');
+  await feed.locator('main a[aria-controls]').evaluateAll(links => links.forEach(link => link.removeAttribute('aria-controls')));
+  assert.match(await finish(), /Cannot verify that the followers list belongs to @owner/);
+  assert.equal(await panel.locator('#people input').count(), 0);
+  await feed.locator('[role=dialog]').evaluate(el => el.remove());
   await feed.evaluate(() => {
     document.querySelector('nav').remove();
     document.documentElement.lang = 'es';
@@ -847,17 +1035,77 @@ try {
     document.querySelector('a[href="/owner/following/"]').textContent = '2 seguidos';
   });
   assert.equal(await accountCheck(), 'owner');
-  await viewer('12345', 'owner');
+  // A verified profile can put both statistics outside a header, without Edit.
+  await feed.evaluate(() => {
+    document.body.insertAdjacentHTML('afterbegin', '<nav><a href="/owner/">Profile</a></nav>');
+    const header = document.querySelector('main header');
+    const stats = document.createElement('section');
+    stats.append(...header.querySelectorAll('a[href^="/owner/"]'));
+    header.replaceWith(stats);
+    stats.firstElementChild.innerHTML = '<span>1.2K</span> seguidores';
+    stats.lastElementChild.innerHTML = '<span>2</span><span> seguidos</span>';
+    window.lazyLists = true;
+  });
   await click('connect');
   await panel.getByText('@owner', { exact: true }).waitFor();
-  assert.equal(await panel.locator('#start').isDisabled(), true);
-  await feed.locator('header a[href^="/owner/"]').evaluateAll(links => links.forEach(link => { link.title = '2'; }));
-  await click('connect');
-  await panel.locator('#start:enabled').waitFor();
+  assert.equal(await panel.locator('#start').isEnabled(), true);
+  assert.match(await panel.locator('#totals').innerText(), /exact followers total/);
+  await click('start');
+  await panel.getByText('Checking both profile totals…').waitFor();
+  await viewer('12345', 'owner');
+  await feed.evaluate(() => {
+    document.querySelector('nav').remove();
+    document.querySelector('main a').innerHTML = '<span>2</span><span> seguidores</span>';
+  });
+  await panel.locator('#stop').waitFor({ state: 'hidden' });
   assert.match(await panel.locator('#totals').innerText(), /Comparison only/);
-  assert.match(await finish(), /Comparison complete/);
+  assert.match(await panel.locator('#status').innerText(), /Comparison complete.*read-only/);
+  assert.equal(await panel.locator('#people').innerText(), '@outgoing');
   assert.equal(await panel.locator('#apply').isHidden(), true);
   assert.equal(await panel.locator('#people input').count(), 0);
+  assert.deepEqual(await actions(), []);
+  const profileCounts = () => panel.evaluate(async () => (await (await import('./session.js')).connect()).counts);
+  await feed.evaluate(() => {
+    window.lazyLists = false;
+    document.querySelector('main a span').title = '3';
+  });
+  assert.equal(await profileCounts(), null);
+  await feed.evaluate(() => {
+    document.querySelector('main a').innerHTML = '<span title="3">1.2K</span> followers';
+  });
+  assert.equal(await profileCounts(), null);
+  await feed.locator('main a span').first().evaluate(el => { el.title = '1,234'; });
+  assert.deepEqual(await profileCounts(), { followers: 1234, following: 2 });
+  await feed.evaluate(() => {
+    const link = document.querySelector('main a');
+    const item = document.createElement('li');
+    link.replaceWith(item);
+    link.textContent = 'followers';
+    item.append('2 ', link);
+  });
+  assert.deepEqual(await profileCounts(), { followers: 2, following: 2 });
+  await feed.evaluate(() => {
+    for (const a of document.querySelectorAll('main a')) {
+      const el = document.createElement('div');
+      el.setAttribute('role', 'button');
+      el.setAttribute('aria-controls', a.pathname.split('/')[2] + '-list');
+      el.innerHTML = '<span>2</span><span>' + a.pathname.split('/')[2] + '</span>';
+      el.onclick = a.onclick;
+      (a.closest('li') || a).replaceWith(el);
+    }
+    document.querySelector('main section').insertAdjacentHTML('afterbegin', '<h2>@suggested</h2>');
+  });
+  assert.equal(await profileCounts(), null);
+  await feed.locator('main h2').evaluate(el => { el.textContent = '@owner'; });
+  assert.deepEqual(await profileCounts(), { followers: 2, following: 2 });
+  assert.match(await finish(), /Comparison complete/);
+  await feed.locator('[aria-controls="following-list"]').evaluate(el => { el.setAttribute('aria-controls', 'other'); });
+  assert.match(await finish(), /Cannot verify that the following list belongs to @owner/);
+  assert.equal(await panel.locator('#people input').count(), 0);
+  await feed.evaluate(() => {
+    document.querySelector('[role=dialog]').remove();
+    document.querySelector('[aria-controls=other]').setAttribute('aria-controls', 'following-list');
+  });
   await feed.evaluate(() => document.body.insertAdjacentHTML('afterbegin',
     '<nav><a href="/">Inicio</a><a href="/explore/">Explorar</a><a href="/owner/">Perfil</a></nav>'));
   assert.deepEqual(await panel.evaluate(async () => {
@@ -884,8 +1132,7 @@ try {
     script.textContent = JSON.stringify(data);
   });
   await assert.rejects(accountCheck(), /disagree|multiple|conflict/i);
-  await feed.reload();
-  await click('connect');
+  await reset();
   await panel.locator('#cleanup').waitFor();
   await view('rules');
   await panel.locator('#timing summary').click();
@@ -895,8 +1142,7 @@ try {
   await feed.evaluate(() => { users.followers.push('extra'); });
   assert.match(await finish(), /totals do not match/);
   assert.deepEqual(await actions(), []);
-  await feed.reload();
-  await click('connect');
+  await reset();
   await panel.locator('#cleanup').waitFor();
   // The target can become a mutual follow while the confirmation is open.
   await feed.evaluate(() => document.addEventListener('click', event => {
@@ -911,8 +1157,7 @@ try {
     await call('confirm', args);
   }), /now follows you/);
   assert.deepEqual(await actions(), []);
-  await feed.reload();
-  await click('connect');
+  await reset();
   await panel.locator('#cleanup').waitFor();
   assert.match(await finish(), /Comparison complete/);
   assert.equal(await panel.locator('#people').innerText(), '@outgoing');
@@ -929,8 +1174,7 @@ try {
   }, { once: true }));
   assert.match(await finish('apply'), /Relationships changed/);
   assert.deepEqual(await actions(), []);
-  await feed.reload();
-  await click('connect');
+  await reset();
   await panel.locator('#cleanup').waitFor();
   await finish();
   await panel.selectOption('#group', 'mutual');
@@ -956,12 +1200,17 @@ try {
   assert.match(await finish('apply'), /Cannot verify the unfollow prompt/);
   assert.deepEqual(await actions(), ['follow:fan', 'unfollow:outgoing']);
   assert.deepEqual(await panel.evaluate(() => window.calls), ['codex']);
-  await feed.goto('https://www.instagram.com/');
+  await click('openProfile');
+  await feed.waitForURL('https://www.instagram.com/');
+  await panel.locator('#feedOptions').waitFor();
+  assert.equal(await panel.locator('#account').innerText(), '@owner');
   const other = await context.newPage();
   await other.goto('https://www.instagram.com/');
   await feed.bringToFront();
   await reset();
   await panel.fill('#includeWords', 'window');
+  await other.reload();
+  assert.equal(await panel.inputValue('#includeWords'), 'window');
   await click('live');
   assert.match(await finish(), /one Instagram tab/);
   assert.deepEqual(await actions(), []);
