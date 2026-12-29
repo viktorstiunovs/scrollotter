@@ -1,12 +1,12 @@
 ---
 id: IG-14
 title: Package and document a portable Chrome release
-status: In Progress
+status: Done
 assignee:
   - '@astra'
   - '@terra'
 created_date: '2026-12-29T10:00:58Z'
-updated_date: '2026-12-29T10:54:44Z'
+updated_date: '2026-12-29T11:05:33Z'
 labels:
   - v2
 dependencies: []
@@ -24,7 +24,7 @@ People need a verifiable installable download, understandable privacy and setup 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 A reproducible versioned archive contains only extension runtime assets with the manifest at its root and a checked extension identity.
-- [ ] #2 Continuous integration covers portable checks on desktop operating systems and detects stale generated outputs.
+- [x] #2 Continuous integration covers portable checks on desktop operating systems and detects stale generated outputs.
 - [x] #3 Documentation covers install, upgrade, optional providers, privacy, troubleshooting and verification limitations. Narrow light and dark panel views pass a final review.
 <!-- AC:END -->
 
@@ -48,4 +48,14 @@ Published main through the requested SSH origin. GitHub refs/heads/main, local H
 First hosted run: Linux passed npm install, clean rebuild, all offline tests and bridge checks, then exited 1 in the first second of the Playwright --with-deps setup. Public annotations exposed the step and code only; full logs require authentication. Windows passed its registration/reinstall smoke test. Checking a browser-only install on a supported runner image.
 
 Run 52504756256: Ubuntu 24.04 passed all checks and uploaded the artifact. Windows passed all build, test, native registration and Chromium install steps. Its bash extraction step failed immediately with command-not-found exit 127. The runner lacks unzip, so use the hosted PowerShell archive command and run the actual test in its own step.
+
+Run 52505507033 at 926eb13: Windows and Ubuntu 24.04 passed the entire suite, including full Chromium loading the extracted ZIP. Windows also installed, removed and reinstalled the bridge successfully on a disposable runner. GitHub now offers the scrollotter-chrome artifact. The workflow has read-only repository access and no store deployment step.
+
+GitHub Actions https://github.com/viktorstiunovs/scrollotter/actions/runs/52505507033 succeeded on Windows, Ubuntu 24.04 and macOS. Verified all three packaged Chromium steps, the scrollotter-chrome artifact and the SSH remote at 926eb132a996afcf493f2baaa6b24eda5b42e665. In a separate disposable clone, a deliberate source-only change made the CI comparison flag the stale generated worker.js as expected.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Published ScrollOtter 2.0.0 on GitHub with an illustrated install, upgrade and privacy guide. The clean reproducible ZIP and all three desktop CI jobs passed, including the packaged Chromium suite on intercepted pages. CI uploads a downloadable artifact with no store deployment. Actual Instagram UI and real Chrome AI or Claude inference remain outside automated coverage.
+<!-- SECTION:FINAL_SUMMARY:END -->
