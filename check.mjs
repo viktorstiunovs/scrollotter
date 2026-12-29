@@ -9,7 +9,7 @@ import { run, select } from './extension/session.js';
 // GitHub hides the runner log from signed-out readers. Keep the failing check visible.
 if (process.env.GITHUB_ACTIONS === 'true') {
   process.on('uncaughtExceptionMonitor', error => {
-    const line = error.stack?.match(/check\.mjs:(\d+):/)?.[1] ?? 1;
+    const line = [...String(error?.stack).matchAll(/check\.mjs:(\d+):/g)].at(-1)?.[1] ?? 1;
     const message = String(error).slice(0, 1200).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
     console.error(`::error file=check.mjs,line=${line}::${message}`);
   });
@@ -108,7 +108,12 @@ try {
   const view = (name) => panel.locator(`[data-view="${name}"]`).evaluate((el) => el.click());
   const finish = async (id = 'start') => {
     await click(id);
-    await panel.waitForFunction(() => document.getElementById('stop').hidden, null, { polling: 100, timeout: 30000 });
+    try {
+      await panel.locator('#stop[hidden]').waitFor({ state: 'attached', timeout: 30000 });
+    } catch (error) {
+      const status = await panel.locator('#status').innerText({ timeout: 1000 }).catch(() => 'Panel unavailable');
+      throw new Error(`${id} did not finish: ${status}`, { cause: error });
+    }
     return panel.locator('#status').innerText();
   };
   const seed = (owner = 'owner') => panel.evaluate((owner) => chrome.storage.local.set({
