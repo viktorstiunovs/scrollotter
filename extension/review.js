@@ -1,21 +1,46 @@
-// Only drafts live in session storage. A saved review never carries permission
-// to click, and cannot be restored in a different tab or Instagram account.
+import { validDecision } from './providers.js';
+import { actions } from './rules.js';
 export const lifetime = 30 * 60 * 1000;
 const key = ({ tabId, owner }) => `review:${tabId}:${owner}`;
-
+// An earlier in-flight edit must never overwrite a later edit or discard.
+let pending = Promise.resolve();
+function write(change) {
+    pending = pending.then(change, change);
+    return pending;
+}
+function validItem(value) {
+    if (!value || typeof value !== 'object')
+        return false;
+    const { post, decision, suggestions, checked, draft } = value;
+    return !!post && typeof post.id === 'string' && /^[\w-]+$/.test(post.id) &&
+        typeof post.author === 'string' && /^[\w.]{1,30}$/.test(post.author) &&
+        typeof post.caption === 'string' && typeof post.description === 'string' && typeof post.published === 'string' &&
+        actions.every(action => typeof post[action] === 'boolean') &&
+        validDecision(decision) && decision.like && typeof draft === 'string' && draft.length <= 180 &&
+        Array.isArray(suggestions) && suggestions.length > 0 && suggestions.length <= actions.length &&
+        new Set(suggestions).size === suggestions.length && suggestions.every(action => actions.includes(action) && post[action]) &&
+        Array.isArray(checked) && new Set(checked).size === checked.length && checked.every(action => suggestions.includes(action));
+}
+// Drafts are session-only. Restore only the reviewed text and choices, never consent to dispatch.
 export async function restoreReview(account) {
-  const stored = await chrome.storage.session.get(null);
-  const expired = Object.keys(stored).filter((name) =>
-    name.startsWith('review:') && stored[name].expires <= Date.now());
-  if (expired.length) await chrome.storage.session.remove(expired);
-  const review = stored[key(account)];
-  return review?.expires > Date.now() ? review : null;
+    await pending.catch(() => { });
+    const stored = await chrome.storage.session.get(null);
+    const expired = Object.entries(stored).filter(([name, value]) => name.startsWith('review:') &&
+        (!value || typeof value !== 'object' || !('expires' in value) || typeof value.expires !== 'number' ||
+            !Number.isFinite(value.expires) || value.expires <= Date.now() || value.expires > Date.now() + lifetime));
+    if (expired.length)
+        await chrome.storage.session.remove(expired.map(([name]) => name));
+    const review = stored[key(account)];
+    if (!review || typeof review !== 'object' || !('expires' in review) || typeof review.expires !== 'number' ||
+        !(review.expires > Date.now() && review.expires <= Date.now() + lifetime) ||
+        !('items' in review) || !Array.isArray(review.items) || !review.items.length || review.items.length > 30 ||
+        !review.items.every(validItem) || new Set(review.items.map(item => item.post.id)).size !== review.items.length)
+        return null;
+    return { expires: review.expires, items: review.items };
 }
-
 export function saveReview(account, expires, items) {
-  return chrome.storage.session.set({ [key(account)]: { expires, items } });
+    return write(() => chrome.storage.session.set({ [key(account)]: { expires, items } }));
 }
-
 export function discardReview(account) {
-  return chrome.storage.session.remove(key(account));
+    return write(() => chrome.storage.session.remove(key(account)));
 }

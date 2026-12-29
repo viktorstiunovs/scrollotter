@@ -76,6 +76,7 @@ test('rules-only and ineligible posts never send to a model; preview simulates c
   const requests = [];
   globalThis.chrome = {
     storage: { local: { get: async () => ({}) } },
+    permissions: { contains: async () => true },
     runtime: { sendNativeMessage: async (_, data) => {
       requests.push(data.provider);
       return { provider: 'codex', decision: { reason: 'Lighting', like: true, follow: false, comment: 'How did you light that?' } };
@@ -86,7 +87,7 @@ test('rules-only and ineligible posts never send to a model; preview simulates c
     ({ post: { ...post, id: String(seen.length), like: true, comment: true } }) };
   const preview = async (options) => {
     const results = [];
-    await run(account, { ...rules, limit: 2, ...options }, new AbortController().signal,
+    await run(account, { ...rules, limit: 2, aiLimit: 2, interests: '', ...options }, new AbortController().signal,
       (_, reason, __, suggestions) => (message) => results.push({ reason, suggestions, message }), () => {});
     return results;
   };
@@ -141,8 +142,11 @@ test('draft recovery cannot cross owner or tab and rejects expired reviews', asy
   } } };
   t.after(() => { delete globalThis.chrome; });
   const account = { owner: 'me', tabId: 1 };
-  await saveReview(account, Date.now() + 10000, [post]);
-  assert.deepEqual((await restoreReview(account)).items, [post]);
+  const item = { post: { ...post, published: '', like: true, save: false, follow: false, comment: false },
+    decision: { like: true, follow: false, comment: '', reason: 'Lighting' },
+    suggestions: ['like'], checked: ['like'], draft: '' };
+  await saveReview(account, Date.now() + 10000, [item]);
+  assert.deepEqual((await restoreReview(account)).items, [item]);
   assert.equal(await restoreReview({ ...account, owner: 'other' }), null);
   assert.equal(await restoreReview({ ...account, tabId: 2 }), null);
   await saveReview(account, Date.now() - 1, [post]);

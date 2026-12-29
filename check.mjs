@@ -1,8 +1,8 @@
 // Offline end-to-end check: real unpacked extension, disposable profile, intercepted feed.
 import assert from 'node:assert/strict';
-import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { run, select } from './extension/session.js';
 
@@ -44,30 +44,53 @@ const fixture = `
   }, true);
 </script>`;
 
-const directory = join(import.meta.dirname, 'extension');
-const profile = await mkdtemp(join(tmpdir(), 'snoot-test-'));
-const host = 'net.socialsnoot.instagram.json';
+const directory = resolve(process.argv[2] ?? join(import.meta.dirname, 'extension'));
+const profile = await mkdtemp(join(tmpdir(), 'scrollotter-test-'));
 const context = await chromium.launchPersistentContext(profile, {
   channel: 'chromium', headless: true, serviceWorkers: 'allow',
   args: [`--disable-extensions-except=${directory}`, `--load-extension=${directory}`],
   viewport: { width: 360, height: 800 },
 });
 try {
-  await mkdir(join(profile, 'NativeMessagingHosts'), { recursive: true });
-  await copyFile(join(homedir(), 'Library/Application Support/Google/Chrome/NativeMessagingHosts', host),
-    join(profile, 'NativeMessagingHosts', host));
   const errors = [];
   context.on('weberror', (event) => errors.push(event.error().message));
-  await context.route('https://**', (route) => route.request().url() === 'https://www.instagram.com/'
+  await context.route(/^https?:\/\//, (route) => route.request().url() === 'https://www.instagram.com/'
     ? route.fulfill({ contentType: 'text/html; charset=utf-8', body: fixture })
     : route.abort());
   const feed = context.pages()[0];
   await feed.goto('https://www.instagram.com/');
   const panel = await context.newPage();
+  await panel.addInitScript((reply) => {
+    let granted = false;
+    chrome.permissions.contains = async () => granted;
+    window.allowPermission = false;
+    chrome.permissions.request = async () => (granted = window.allowPermission);
+    chrome.permissions.remove = async () => { granted = false; return true; };
+    window.modelCreates = 0;
+    window.modelState = 'downloadable';
+    window.LanguageModel = {
+      availability: async () => window.modelState,
+      create: async ({ monitor }) => {
+        window.modelCreates++;
+        if (monitor) {
+          monitor({ addEventListener: (_, listener) => listener({ loaded: 0.5 }) });
+          await new Promise((resolve) => { window.completeSetup = resolve; });
+          window.modelState = 'available';
+        }
+        return { prompt: async () => JSON.stringify(reply), destroy() {} };
+      },
+    };
+    window.nativeCalls = [];
+    chrome.runtime.sendNativeMessage = async (_, data) => {
+      window.nativeCalls.push(data);
+      return data.probe ? { ready: true } : reply;
+    };
+  }, decision);
   await panel.goto('chrome-extension://ljdhomolocjlndcipmacggficdfcneeo/panel.html');
   await feed.bringToFront();
   const click = (id) => panel.locator(`#${id}`).evaluate((el) => el.click());
   const screenshot = async (name) => {
+    assert.ok(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${name} overflows the panel`);
     if (process.env.SCREENSHOTS) await panel.screenshot({
       path: join(process.env.SCREENSHOTS, `${name}.png`), fullPage: true,
     });
@@ -79,17 +102,119 @@ try {
     await panel.waitForFunction(() => document.getElementById('stop').hidden, null, { polling: 100, timeout: 30000 });
     return panel.locator('#status').innerText();
   };
+  const seed = (owner = 'owner') => panel.evaluate((owner) => chrome.storage.local.set({
+    [`settings:${owner}`]: { provider: 'apple', like: true, follow: true, comment: true, interests: 'Practical filmmaking' },
+  }), owner);
   await click('connect');
   await panel.locator('#start:enabled').waitFor({ timeout: 4000 });
   assert.equal(await panel.locator('#account').innerText(), '@owner');
   assert.match(await panel.locator('#readiness').innerText(), /1 of 1/);
+  assert.equal(await panel.inputValue('#provider'), 'rules');
+  assert.equal(await panel.isChecked('#like'), true);
+  assert.equal(await panel.isChecked('#follow'), false);
+  assert.equal(await panel.isChecked('#comment'), false);
+  assert.equal(await panel.evaluate(() => chrome.permissions.contains({ permissions: ['nativeMessaging'] })), false);
+  await screenshot('scrollotter-onboarding');
+  assert.equal(await panel.locator('#sessionTargets #includeWords').count(), 1);
+  assert.match(await finish(), /Add a creator or phrase/);
+  await click('live');
+  await panel.locator('#includeWords').pressSequentially('window');
+  assert.equal(await panel.inputValue('#includeWords'), 'window');
+  assert.equal(await panel.evaluate(() => document.activeElement.id), 'includeWords');
+  assert.equal(await panel.isChecked('#live'), false);
+  await panel.selectOption('#limit', '1');
+  assert.match(await finish(), /Preview complete/);
+  assert.match(await panel.locator('#activity').innerText(), /Matched your audience rules/);
+  assert.deepEqual(await actions(), []);
+  assert.deepEqual(await panel.evaluate(() => window.nativeCalls), []);
+  assert.equal(await panel.evaluate(() => chrome.permissions.contains({ permissions: ['nativeMessaging'] })), false);
+  await view('run');
+  await panel.selectOption('#provider', 'browser');
+  await panel.fill('#interests', 'Practical filmmaking');
+  await panel.getByText('Chrome needs to download a local model. This can take several GB.').waitFor();
+  assert.equal(await panel.evaluate(() => window.modelCreates), 0);
+  assert.match(await finish(), /Chrome needs to download/);
+  assert.equal(await panel.evaluate(() => window.modelCreates), 0);
+  await click('setupProvider');
+  await panel.getByText('Downloading Chrome AI: 50%').waitFor();
+  await panel.evaluate(() => window.completeSetup());
+  await panel.getByText('Chrome AI is ready on this device.').waitFor();
+  assert.equal(await panel.evaluate(() => window.modelCreates), 1);
+  assert.match(await finish(), /1 AI request/);
+  assert.equal(await panel.evaluate(() => window.modelCreates), 2);
+  assert.deepEqual(await actions(), []);
+  await seed();
+  await click('connect');
+  await panel.locator('#start:enabled').waitFor();
+  assert.equal(await panel.inputValue('#provider'), 'apple');
+  await panel.getByText('Allow desktop access to check the helper on this computer.').waitFor();
+  await click('setupProvider');
+  await panel.getByText(/Desktop access declined/).waitFor();
+  assert.deepEqual(await panel.evaluate(() => window.nativeCalls), []);
+  await panel.evaluate(() => { window.allowPermission = true; });
+  await click('setupProvider');
+  await panel.getByText('Apple Intelligence is ready.').waitFor();
+  await click('revoke');
+  await panel.getByText('Allow desktop access to check the helper on this computer.').waitFor();
+  assert.equal(await panel.evaluate(() => chrome.permissions.contains({ permissions: ['nativeMessaging'] })), false);
+  await click('setupProvider');
+  await panel.getByText('Apple Intelligence is ready.').waitFor();
   await click('readiness');
   await click('testAI');
   await panel.locator('#testAI:enabled').waitFor();
   assert.match(await panel.locator('#aiResult').textContent(), /Local AI is ready/);
   assert.deepEqual(await actions(), []);
   await screenshot('readiness');
-  // The compact desktop rail uses ordinary divs, with no visible "Profile" label.
+  // Transfer stages changes only; neither another account nor activity belongs in the file.
+  await panel.evaluate(() => chrome.storage.local.set({
+    settings: { provider: 'apple', interests: 'Legacy lighting', like: true },
+    'settings:second': { provider: 'apple', interests: 'Second account' },
+    'owner:like:fixture': { author: 'history_only', action: 'like', time: 1 },
+  }));
+  await panel.evaluate(() => chrome.storage.local.remove('settings:owner'));
+  await click('connect');
+  await panel.locator('#start:enabled').waitFor();
+  await view('rules');
+  await panel.locator('#transfer summary').click();
+  await click('legacy');
+  assert.equal(await panel.inputValue('#provider'), 'rules');
+  assert.equal(await panel.inputValue('#interests'), 'Legacy lighting');
+  const settingsDownload = panel.waitForEvent('download');
+  await click('exportSettings');
+  const exported = await settingsDownload;
+  assert.equal(exported.suggestedFilename(), 'scrollotter-settings.json');
+  const settingsText = await readFile(await exported.path(), 'utf8');
+  assert.doesNotMatch(settingsText, /second|history_only|"provider"/);
+  await click('resetSettings');
+  assert.equal(await panel.inputValue('#interests'), '');
+  await panel.locator('#settingsFile').setInputFiles({
+    name: 'invalid.json', mimeType: 'application/json', buffer: Buffer.from('{'),
+  });
+  await panel.getByText('Select a valid settings JSON file.').waitFor();
+  assert.equal(await panel.inputValue('#interests'), '');
+  await panel.locator('#settingsFile').setInputFiles({
+    name: 'settings.json', mimeType: 'application/json', buffer: Buffer.from(settingsText),
+  });
+  await panel.waitForFunction(() => document.getElementById('interests').value === 'Legacy lighting');
+  assert.equal(await panel.inputValue('#interests'), 'Legacy lighting');
+  await view('run');
+  await panel.fill('#includeWords', 'window');
+  await panel.selectOption('#limit', '1');
+  assert.match(await finish(), /Preview complete/);
+  assert.match(await finish('selected'), /Save your staged settings/);
+  assert.deepEqual(await actions(), []);
+  assert.equal((await panel.evaluate(() => chrome.storage.local.get('settings:owner')))['settings:owner'], undefined);
+  await click('saveRules');
+  await panel.locator('#run').waitFor();
+  const isolated = await panel.evaluate(() => chrome.storage.local.get(['settings:owner', 'settings:second', 'owner:like:fixture']));
+  assert.equal(isolated['settings:owner'].interests, 'Legacy lighting');
+  assert.equal(isolated['settings:owner'].provider, 'rules');
+  assert.equal(isolated['settings:second'].interests, 'Second account');
+  assert.equal(isolated['owner:like:fixture'].author, 'history_only');
+  await seed();
+  await click('connect');
+  await panel.locator('#start:enabled').waitFor();
+  // The compact rail can use ordinary divs. A nearby avatar alone is not proof of ownership.
   await feed.evaluate(() => {
     document.querySelector('nav').outerHTML = `
       <div><div>
@@ -107,6 +232,8 @@ try {
     const { connect } = await import('./session.js');
     return (await connect()).owner;
   });
+  await assert.rejects(accountCheck(), /Cannot identify/);
+  await feed.locator('#avatar').evaluate(link => link.parentElement.setAttribute('aria-label', 'Profile'));
   assert.equal(await accountCheck(), 'owner.name');
   await feed.locator('#avatar').evaluate((link) => {
     link.style.display = 'contents';
@@ -140,7 +267,7 @@ try {
   await feed.locator('#self img').evaluate((img) => { img.alt = "owner's profile picture"; });
   await feed.evaluate(() => {
     document.querySelector('a[href="/reels/"]').parentElement.insertAdjacentHTML('afterend',
-      `<div role="link"><img alt="Other’s profile picture"></div>`);
+      `<div role="link" aria-label="Profile"><img alt="Other’s profile picture"></div>`);
   });
   await assert.rejects(accountCheck(), /multiple/i);
   await feed.locator('#self').evaluate((row) => row.remove());
@@ -184,6 +311,7 @@ try {
   await click('connect');
   await panel.locator('#start:enabled').waitFor();
   await view('rules');
+  await panel.locator('#timing summary').click();
   await panel.fill('#gap', '2');
   await click('saveRules');
   await panel.locator('#run').waitFor();
@@ -192,16 +320,13 @@ try {
   assert.match(await finish(), /Preview complete/);
   assert.deepEqual(await actions(), []);
   console.log('On-device preview:', await panel.locator('ol').innerText());
-  if (process.env.SCREENSHOTS) {
-    for (const [colorScheme, width] of [['light', 390], ['dark', 320]]) {
-      await panel.emulateMedia({ colorScheme });
-      await panel.setViewportSize({ width, height: 800 });
-      await panel.screenshot({ path: join(process.env.SCREENSHOTS, `snoot-${colorScheme}.png`), fullPage: true });
-      assert(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    }
+  for (const colorScheme of ['light', 'dark']) {
+    await panel.emulateMedia({ colorScheme });
+    await panel.setViewportSize({ width: 320, height: 800 });
+    await screenshot(`scrollotter-narrow-${colorScheme}`);
   }
   // Hold model output constant for mutation tests, independent of OS model updates.
-  await panel.evaluate((reply) => { chrome.runtime.sendNativeMessage = async () => reply; }, decision);
+  await panel.evaluate((reply) => { chrome.runtime.sendNativeMessage = async (_, data) => data.probe ? { ready: true } : reply; }, decision);
   await view('run');
   await click('live');
   assert.match(await finish(), /Session complete/);
@@ -213,18 +338,20 @@ try {
     await feed.reload();
     await click('connect');
     await panel.locator('#start:enabled').waitFor();
-    await click('live');
   };
   await reset();
+  await click('live');
   assert.match(await finish(), /Session complete/);
   assert.deepEqual(await actions(), []);
   assert.match(await panel.locator('ol').innerText(), /Previously attempted/);
   await panel.evaluate(() => chrome.storage.local.clear());
+  await seed();
   await reset();
   await panel.evaluate((reply) => {
     chrome.runtime.sendNativeMessage = async (_, data) => data.probe ? { ready: true }
       : new Promise((resolve) => { window.release = () => resolve(reply); });
   }, decision);
+  await click('live');
   await click('start');
   await panel.waitForFunction(() => window.release, null, { polling: 50 });
   await feed.locator('nav a').evaluate((el) => { el.href = '/other/'; });
@@ -234,6 +361,7 @@ try {
   assert.deepEqual(await actions(), []);
   await panel.evaluate(() => { delete window.release; });
   await reset();
+  await click('live');
   await click('start');
   await panel.waitForFunction(() => window.release, null, { polling: 50 });
   await click('stop');
@@ -243,7 +371,8 @@ try {
   assert.match(await panel.locator('#status').innerText(), /Stopped/);
 
   await panel.evaluate(() => chrome.storage.local.clear());
-  await panel.evaluate((reply) => { chrome.runtime.sendNativeMessage = async () => reply; }, decision);
+  await seed();
+  await panel.evaluate((reply) => { chrome.runtime.sendNativeMessage = async (_, data) => data.probe ? { ready: true } : reply; }, decision);
   await reset();
   await feed.evaluate(() => {
     const article = document.querySelector('article');
@@ -256,12 +385,15 @@ try {
     article.after(second);
   });
   await panel.selectOption('#limit', '3');
+  assert.equal(await panel.isChecked('#live'), false);
+  await click('live');
   assert.match(await finish(), /won’t be retried/);
   assert.deepEqual(await actions(), ['Like']);
   await reset();
   await panel.selectOption('#limit', '1');
   await feed.locator('textarea').fill('My own unsent draft');
   await feed.locator('header button').evaluate((el) => { el.textContent = 'Following'; });
+  await click('live');
   assert.match(await finish(), /Session complete/);
   assert.deepEqual(await actions(), []);
   assert.equal(await feed.locator('textarea').inputValue(), 'My own unsent draft');
@@ -271,10 +403,12 @@ try {
     const header = document.querySelector('header');
     header.insertAdjacentHTML('afterbegin', '<a href="/collaborator/">collaborator</a>');
   });
+  await click('live');
   assert.match(await finish(), /Could not read/);
   assert.deepEqual(await actions(), []);
   await reset();
   await feed.locator('time').evaluate((time) => { time.parentNode.href = '/other/p/abc123/'; });
+  await click('live');
   assert.match(await finish(), /Could not read/);
   assert.deepEqual(await actions(), []);
 
@@ -282,6 +416,7 @@ try {
   await feed.locator('form').evaluate((form) => form.before('View all 15 comments'));
   await click('like');
   await click('follow');
+  await click('live');
   assert.match(await finish(), /Session complete/);
   assert.deepEqual(await actions(), []);
   await reset();
@@ -293,10 +428,15 @@ try {
     const { connect } = await import('./session.js');
     const { call, owner } = await connect();
     return call(action === 'comment' ? 'verify' : 'click', {
-      owner, post: { id: 'abc123', author: 'creator' }, action, comment: decision.comment,
+      owner, post: { id: 'abc123', author: 'creator' }, action, comment: decision.comment, skipLikes: 0,
     });
   }, { action, decision });
   assert.deepEqual(await checkTarget('comment'), { confirmed: false });
+  await feed.locator('article').evaluate((article) => article.after(article.cloneNode(true)));
+  await feed.locator('article').last().locator('[role=button]').evaluate(button => button.remove());
+  await assert.rejects(checkTarget('like'), /changed or disappeared/);
+  assert.deepEqual(await actions(), []);
+  await feed.locator('article').last().evaluate((article) => article.remove());
   await feed.locator('main').evaluate((main) => { main.style.marginTop = '2000px'; });
   await assert.rejects(checkTarget('like'), /out of view/);
   assert.deepEqual(await actions(), []);
@@ -313,6 +453,7 @@ try {
       document.querySelector('main').append(article);
     }
   });
+  await click('live');
   assert.match(await finish(), /Checked 3 posts/);
   // The earlier uncertain like still counts as attempted. Only posts 1 and 2 qualify.
   assert.deepEqual(await actions(), ['Like', 'Like']);
@@ -321,12 +462,15 @@ try {
   ), ['Like', 'Unlike', 'Unlike', 'Like', 'Like']);
 
   await panel.evaluate(() => chrome.storage.local.clear());
+  await seed();
   await reset();
   await view('rules');
   await panel.fill('#includeAuthors', '@CREATOR');
   await panel.fill('#excludeWords', '#ad');
   await feed.locator('article > div').last().evaluate((el) => el.append('x'.repeat(1000), ' #ad'));
+  await panel.locator('#timing summary').click();
   await panel.fill('#gap', '2');
+  await panel.locator('#daily summary').click();
   await panel.fill('#saveCap', '1');
   await click('saveRules');
   await panel.locator('#run').waitFor();
@@ -345,7 +489,7 @@ try {
   assert.equal(await panel.evaluate(() => window.modelCalls), 0);
   await view('rules');
   await panel.fill('#excludeWords', 'advertisement');
-  if (process.env.SCREENSHOTS) await panel.screenshot({ path: join(process.env.SCREENSHOTS, 'rules.png'), fullPage: true });
+  if (process.env.SCREENSHOTS) await panel.screenshot({ path: join(process.env.SCREENSHOTS, 'scrollotter-filters.png'), fullPage: true });
   await click('saveRules');
   await panel.locator('#run').waitFor();
   assert.match(await finish(), /Preview complete/);
@@ -354,7 +498,6 @@ try {
   assert.match(await panel.locator('#activity').innerText(), /changed or no longer loaded/);
   assert.deepEqual(await actions(), []);
   await reset();
-  await click('live');
   assert.match(await finish(), /Preview complete/);
   await panel.locator('#activity [value="like"]').uncheck();
   await panel.locator('#activity [value="follow"]').uncheck();
@@ -370,7 +513,7 @@ try {
   // A fresh start that fails before dispatch must not replace the previous edit.
   await view('run');
   await panel.evaluate(() => { chrome.runtime.sendNativeMessage = async () => { throw Error('Host unavailable'); }; });
-  assert.match(await finish(), /Local AI unavailable/);
+  assert.match(await finish(), /Desktop AI unavailable/);
   await panel.evaluate(() => {
     const read = chrome.storage.session.get.bind(chrome.storage.session);
     chrome.storage.session.get = async (...args) => {
@@ -390,6 +533,10 @@ try {
   await panel.locator('#openFeed').waitFor();
   await click('openFeed');
   await panel.getByText(/Review restored/).waitFor();
+  await panel.getByText('Allow desktop access to check the helper on this computer.').waitFor();
+  await panel.evaluate(() => { window.allowPermission = true; });
+  await click('setupProvider');
+  await panel.getByText('Apple Intelligence is ready.').waitFor();
   assert.equal(context.pages().length, 2);
   assert.deepEqual(await actions(), []);
   assert.equal(await panel.isChecked('#live'), false);
@@ -424,16 +571,21 @@ try {
   await panel.getByText('2 attempts · 2 observed on screen').waitFor();
   await panel.selectOption('#filter', 'comment');
   assert.equal(await panel.locator('#log li').count(), 1);
+  await panel.fill('#findActivity', 'nobody');
+  assert.equal(await panel.locator('#log li').count(), 0);
+  await panel.fill('#findActivity', 'creator');
+  await panel.selectOption('#period', '1');
+  assert.equal(await panel.locator('#log li').count(), 1);
   if (process.env.SCREENSHOTS) await panel.screenshot({ path: join(process.env.SCREENSHOTS, 'history.png'), fullPage: true });
   const downloaded = panel.waitForEvent('download');
   await click('export');
   const file = await downloaded;
   assert.equal(file.suggestedFilename(), 'owner-activity.csv');
-  const { readFile } = await import('node:fs/promises');
   assert.match(await readFile(await file.path(), 'utf8'), /How far was that window/);
   await reset();
   await feed.locator('time').evaluate((time) => { time.parentNode.href = '/p/another/'; });
   await view('rules');
+  await panel.locator('#timing summary').click();
   await panel.fill('#gap', '120');
   await click('saveRules');
   await panel.locator('#run').waitFor();
@@ -451,6 +603,7 @@ try {
   await panel.locator('#stop').waitFor({ state: 'hidden', timeout: 2000 });
   assert.deepEqual(await actions(), []);
   await feed.locator('nav a').evaluate((link) => { link.href = '/second/'; });
+  await seed('second');
   await click('connect');
   await panel.getByText('@second').waitFor();
   assert.equal(await panel.locator('#includeAuthors').inputValue(), '');
@@ -467,8 +620,8 @@ try {
     }
   });
   await panel.evaluate((reply) => {
-    chrome.runtime.sendNativeMessage = async (_, data) =>
-      data.description === 'Irrelevant' ? { ...reply, like: false, reason: 'Off topic' } : reply;
+    chrome.runtime.sendNativeMessage = async (_, data) => data.probe ? { ready: true }
+      : data.description === 'Irrelevant' ? { ...reply, like: false, reason: 'Off topic' } : reply;
   }, decision);
   await panel.selectOption('#limit', '3');
   assert.match(await finish(), /Preview complete/);
@@ -486,6 +639,19 @@ try {
   await feed.reload();
   await click('connect');
   await panel.locator('#start:enabled').waitFor();
+  for (const command of ['draft', 'click']) {
+    await assert.rejects(panel.evaluate(async command => {
+      const { connect } = await import('./session.js');
+      const { call, owner } = await connect();
+      const { post } = await call('next', { owner, seen: [] });
+      return call(command, {
+        owner, post, action: command === 'draft' ? 'comment' : 'like', comment: 'How did you light this?',
+        skipLikes: 0, expires: Date.now() - 1,
+      });
+    }, command), /Review expired/);
+  }
+  assert.deepEqual(await actions(), []);
+  assert.equal(await feed.locator('textarea').inputValue(), '');
   await panel.evaluate(() => {
     window.calls = [];
     chrome.runtime.sendNativeMessage = async (_, data) => {
@@ -497,11 +663,12 @@ try {
   await panel.selectOption('#provider', 'claude');
   await panel.getByText('Sign in to Claude Code.').waitFor();
   await panel.selectOption('#provider', 'codex');
-  await panel.getByText('Signed in on this Mac').waitFor();
+  await panel.getByText('Signed in on this computer').waitFor();
   await panel.selectOption('#limit', '1');
   await view('rules');
   await panel.fill('#includeAuthors', 'creator');
   await panel.fill('#skipLikes', '1200');
+  await panel.locator('#timing summary').click();
   await panel.fill('#extra', '4');
   await panel.fill('#gap', '2');
   assert.match(await panel.locator('#range').innerText(), /2 to 6/);
@@ -581,6 +748,7 @@ try {
   await click('connect');
   await panel.locator('#cleanup').waitFor();
   await view('rules');
+  await panel.locator('#timing summary').click();
   await panel.fill('#gap', '2');
   await click('saveRules');
   await panel.locator('#cleanup').waitFor();
@@ -590,11 +758,35 @@ try {
   await feed.reload();
   await click('connect');
   await panel.locator('#cleanup').waitFor();
+  // The target can become a mutual follow while the confirmation is open.
+  await feed.evaluate(() => document.addEventListener('click', event => {
+    if (event.target.textContent === 'Following') event.target.parentElement.append('Follows you');
+  }));
+  await assert.rejects(panel.evaluate(async () => {
+    const { connect } = await import('./session.js');
+    const { call, owner, counts } = await connect();
+    const args = { owner, ...counts, kind: 'following', author: 'outgoing', action: 'unfollow', expires: Date.now() + 30000 };
+    await call('open', { owner, kind: args.kind });
+    await call('click', args);
+    await call('confirm', args);
+  }), /now follows you/);
+  assert.deepEqual(await actions(), []);
+  await feed.reload();
+  await click('connect');
+  await panel.locator('#cleanup').waitFor();
   assert.match(await finish(), /Comparison complete/);
   assert.equal(await panel.locator('#people').innerText(), '@outgoing');
   assert.ok(await panel.isDisabled('#apply'));
   await click('chooseAll');
-  await feed.evaluate(() => { users.followers[1] = 'outgoing'; });
+  await panel.fill('#findPerson', 'nobody');
+  assert.ok(await panel.isDisabled('#apply'));
+  await panel.fill('#findPerson', 'outgoing');
+  assert.ok(await panel.isDisabled('#apply'));
+  await click('chooseAll');
+  // The count stays the same while one follower changes during the live recheck.
+  await feed.evaluate(() => document.querySelector('a[href="/owner/following/"]').addEventListener('click', () => {
+    users.followers[1] = 'outgoing';
+  }, { once: true }));
   assert.match(await finish('apply'), /Relationships changed/);
   assert.deepEqual(await actions(), []);
   await feed.reload();
@@ -629,6 +821,8 @@ try {
   await other.goto('https://www.instagram.com/');
   await feed.bringToFront();
   await reset();
+  await panel.fill('#includeWords', 'window');
+  await click('live');
   assert.match(await finish(), /one Instagram tab/);
   assert.deepEqual(await actions(), []);
   assert.deepEqual(errors, []);

@@ -1,0 +1,248 @@
+import { feed } from './feed.js';
+import { profile } from './profile.js';
+import { analyze, validDecision } from './providers.js';
+import { actions, attemptKey, attempts, blocked, excluded, interval, validComment, withinHours } from './rules.js';
+import type {
+  Attempt, Command, Commands, Connection, Decision, FeedAction, FeedTarget, Options,
+  PageRequest, Post, Report, Settings, Status, Step, Target,
+} from './types.js';
+
+export async function connect(): Promise<Connection> {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (tab?.id === undefined || !tab.url?.startsWith('https://www.instagram.com/')) {
+    throw new Error('Open the Instagram home feed, then select Reconnect.');
+  }
+  const target: ScriptTarget = { tabId: tab.id };
+  const func = new URL(tab.url).pathname === '/' ? feed : profile;
+  async function call<K extends Command>(command: K, args?: Commands[K][0] & { owner: string }): Promise<Commands[K][1]> {
+    const request = { ...args, command } as PageRequest;
+    for (let attempt = 0; ; attempt++) {
+      const [frame] = await chrome.scripting.executeScript({ target, func, args: [request] });
+      if (!frame?.result || !frame.documentId || (target.documentIds && target.documentIds[0] !== frame.documentId)) {
+        throw new Error('Page unavailable or changed. Reload Instagram and reconnect.');
+      }
+      target.documentIds = [frame.documentId];
+      const result = frame.result;
+      if (!('error' in result)) return result;
+      // Only a missing initial navigation rail merits a retry. Never retry a dispatch.
+      if (command !== 'account' || !result.waitingForProfile || attempt === 6) {
+        throw Object.assign(new Error(result.error), {
+          noClick: result.noClick === true, identityError: result.identityError === true,
+        });
+      }
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+  }
+  return { ...await call('account'), call, tabId: tab.id };
+}
+
+export function select(post: Post, decision: Decision, options: Settings) {
+  if (!validDecision(decision)) throw new Error('Invalid AI decision. Test the selected provider.');
+  const selected: FeedAction[] = [];
+  if (!decision.like) return selected;
+  if (options.like && post.like) selected.push('like');
+  if (options.save && post.save) selected.push('save');
+  if (options.provider !== 'rules' && options.follow && post.follow && decision.follow) selected.push('follow');
+  if (options.provider !== 'rules' && options.comment && post.comment && post.caption && validComment(decision.comment)) {
+    selected.push('comment');
+  }
+  return selected;
+}
+
+function delay(ms: number, signal: AbortSignal) {
+  signal.throwIfAborted();
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', abort);
+      resolve();
+    }, ms);
+    function abort() {
+      clearTimeout(timer);
+      reject(signal.reason);
+    }
+    signal.addEventListener('abort', abort, { once: true });
+  });
+}
+
+export function controls(connection: Connection, options: Options, signal: AbortSignal, status: Status, paused: () => boolean) {
+  const { owner, call } = connection;
+  function checkTime() {
+    if (options.expires !== undefined && options.expires <= Date.now()) {
+      throw new Error('Review expired. Check for an unsent draft and preview again.');
+    }
+    if (!withinHours(options)) throw new Error('Outside your working days or hours. See Rules.');
+  }
+  async function ready(rows?: Attempt[]) {
+    const due = rows?.length ? rows[0].time + interval(options) : 0;
+    while (true) {
+      signal.throwIfAborted();
+      if (paused()) {
+        status('Paused. Resume to continue this session.');
+        await delay(200, signal);
+        continue;
+      }
+      checkTime();
+      const gap = due - Date.now();
+      if (gap <= 0) return;
+      status(`Next action in ${Math.ceil(gap / 1000)}s`);
+      await delay(Math.min(gap, 1000), signal);
+    }
+  }
+  async function step<K extends Step>(command: K, args: Commands[K][0], dispatch?: () => void) {
+    if (options.live && command !== 'verify') {
+      do {
+        await ready();
+        const tabs = await chrome.tabs.query({ url: 'https://www.instagram.com/*' });
+        if (tabs.length !== 1 || tabs[0].id !== connection.tabId || !tabs[0].active) {
+          throw new Error('Keep just one Instagram tab open. Reload the feed and reconnect.');
+        }
+        // Pause can arrive during an async storage write or tab lookup.
+      } while (paused());
+      checkTime();
+    }
+    signal.throwIfAborted();
+    dispatch?.();
+    return call(command, { ...args, owner });
+  }
+  async function send(entry: Attempt, args: Target, rows: Attempt[]) {
+    // Reserve before dispatch. Only release a proven non-send.
+    await chrome.storage.local.set({ [entry.key]: entry });
+    let dispatched = false;
+    let openedPrompt = false;
+    try {
+      const sent = await step('click', args, () => { dispatched = true; });
+      if (sent.clicked !== true) throw new Error('Could not verify the click. Check Instagram.');
+      if (args.action === 'unfollow') {
+        openedPrompt = true;
+        await delay(450, signal);
+        const confirmation = await step('confirm', args);
+        if (confirmation.clicked !== true) throw new Error('Check the unfollow prompt on Instagram.');
+      }
+    } catch (error) {
+      const noClick = error instanceof Error && 'noClick' in error && error.noClick === true;
+      if (!dispatched || (noClick && !openedPrompt)) await chrome.storage.local.remove(entry.key);
+      throw error;
+    }
+    entry.time = Date.now();
+    rows.unshift(entry);
+    await chrome.storage.local.set({ [entry.key]: entry });
+    let confirmations = 0;
+    for (let attempt = 0; attempt < 12; attempt++) {
+      await delay(350, signal);
+      if ((await step('verify', args)).confirmed === true) {
+        if (++confirmations === 4) break;
+      } else if (confirmations) break;
+    }
+    if (confirmations !== 4) {
+      throw new Error(`Check the ${entry.action} for @${entry.author}. It won’t be retried.`);
+    }
+    entry.confirmed = true;
+    await chrome.storage.local.set({ [entry.key]: entry });
+  }
+  return { ready, step, send, wait: (ms: number) => delay(ms, signal) };
+}
+
+export async function run(connection: Connection, options: Options, signal: AbortSignal, report: Report,
+  status: Status, paused = () => false) {
+  const { owner } = connection;
+  const { ready, step, send, wait } = controls(connection, options, signal, status, paused);
+  const seen: string[] = [];
+  const creators = new Set<string>();
+  const queue = options.queue;
+  const limit = queue?.length ?? options.limit;
+  let history: Attempt[] | undefined;
+  let waits = 0;
+  let calls = 0;
+  while (seen.length < limit) {
+    await ready();
+    const selected = queue?.[seen.length];
+    status(`Looking for post ${seen.length + 1} of ${limit}…`);
+    const current = selected ? await step('locate', { post: selected.post }) : await step('next', { seen });
+    signal.throwIfAborted();
+    if (selected && current.stale) {
+      seen.push(selected.post.id);
+      report(selected.post, 'Post changed or no longer loaded.')('Skip');
+      continue;
+    }
+    const { post } = current;
+    if (!post) {
+      if (++waits === 4) break;
+      await wait(800);
+      continue;
+    }
+    waits = 0;
+    seen.push(post.id);
+    const skip = excluded(post, options) || (options.unique && creators.has(post.author) && 'Already selected this creator');
+    if (skip) {
+      report(post, skip)('Skip');
+      continue;
+    }
+    status(`Reading @${post.author} · ${seen.length} of ${limit}`);
+    const rows = history ??= attempts(owner, await chrome.storage.local.get(null));
+    signal.throwIfAborted();
+    if (!selected) {
+      const possible = actions.filter(action => options[action] && post[action] &&
+        (action !== 'comment' || post.caption) && (options.provider !== 'rules' || action === 'like' || action === 'save'));
+      const exclusions = possible.map(action => blocked(owner, action, post, '', options, rows));
+      if (exclusions.every(Boolean)) {
+        report(post, exclusions[0] || 'No eligible actions on this post')('Skip');
+        continue;
+      }
+      if (options.provider !== 'rules' && (post.caption || post.description)) {
+        if (calls >= options.aiLimit) {
+          report(post, 'Session AI request limit reached')('Skip');
+          continue;
+        }
+        await ready();
+        calls++;
+      }
+    }
+    const decision = selected ? selected.decision : await analyze(post, options.interests, signal, options.provider, ready);
+    signal.throwIfAborted();
+    const chosen = select(post, decision, options).filter(action => !selected || selected.actions.includes(action));
+    const comment = decision.comment.trim();
+    const reasons = chosen.map(action => blocked(owner, action, post, comment, options, rows));
+    const pending = chosen.filter((_, index) => !reasons[index]);
+    const update = report(post, decision.reason, pending.includes('comment') ? comment : '',
+      options.live ? [] : pending, decision);
+    if (!pending.length) {
+      update(reasons[0] || (decision.like ? 'No eligible actions' : 'Skip'));
+      continue;
+    }
+    creators.add(post.author);
+    const record = (action: FeedAction): Attempt => ({
+      action, author: post.author, id: post.id, time: Date.now(),
+      key: attemptKey(owner, action, post),
+      ...(action === 'comment' ? { comment } : {}),
+    });
+    if (!options.live) {
+      rows.unshift(...pending.map(record));
+      update(`Preview: ${pending.join(', ')}`);
+      continue;
+    }
+    const done: string[] = [];
+    for (const action of pending) {
+      await ready(rows);
+      const reason = excluded(post, options) || blocked(owner, action, post, comment, options, rows);
+      if (reason) {
+        done.push(reason);
+        update(done.join(', '));
+        continue;
+      }
+      status(`${action} · @${post.author} · ${seen.length} of ${limit}`);
+      const args: FeedTarget = { post, action, comment, skipLikes: options.skipLikes || 0 };
+      if (options.expires !== undefined) args.expires = options.expires;
+      update([...done, `${action}…`].join(', '));
+      if (action === 'comment') {
+        await step('draft', args);
+        await wait(400);
+      }
+      signal.throwIfAborted();
+      await send(record(action), args, rows);
+      done.push({ like: 'Liked', save: 'Saved', follow: 'Followed or requested', comment: 'Commented' }[action]);
+      update(done.join(', '));
+    }
+  }
+  const outcome = waits === 4 ? 'No more readable posts in view.' : `${options.live ? 'Session' : 'Preview'} complete.`;
+  return `${outcome} Checked ${seen.length} ${seen.length === 1 ? 'post' : 'posts'}. ${calls} AI ${calls === 1 ? 'request' : 'requests'}.`;
+}

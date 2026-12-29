@@ -1,3 +1,11 @@
 node_modules/
 .DS_Store
 test-results/
+dist/
+*.tsbuildinfo
+.env
+.env.*
+*.pem
+*.crx
+native/instagram-bridge
+native/instagram-bridge.exe
