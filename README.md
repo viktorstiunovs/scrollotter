@@ -17,9 +17,11 @@ The extension uses your existing Instagram session. It runs on desktop Chrome 12
 
 ## Install
 
-1. [Download the repository](https://github.com/viktorstiunovs/scrollotter/archive/refs/heads/main.zip) and extract it to a permanent folder. The ready-to-load extension is in `extension/`. For a smaller download, open a successful [GitHub Actions run](https://github.com/viktorstiunovs/scrollotter/actions/workflows/check.yml) and download the `scrollotter-chrome` artifact while signed in. Extract the artifact and the `scrollotter-2.0.0.zip` inside it. Use the folder containing `manifest.json`.
+1. [Download the repository](https://github.com/viktorstiunovs/scrollotter/archive/refs/heads/main.zip) and extract it to a permanent folder. The ready-to-load extension is in `extension/`. For a smaller download, open a successful [GitHub Actions run](https://github.com/viktorstiunovs/scrollotter/actions/workflows/check.yml) and download the `scrollotter-chrome` artifact while signed in. Extract the artifact and the `scrollotter-2.0.1.zip` inside it. Use the folder containing `manifest.json`.
 2. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select that folder. Pin **ScrollOtter** in Chrome’s Extensions menu.
-3. Open [Instagram Home](https://www.instagram.com/) in English and sign in. Click the otter icon. Select **Reconnect** if necessary, then check the `@handle` shown in the panel. Expand the readable-post count to see where the handle came from and which controls are available.
+3. Open [Instagram Home](https://www.instagram.com/) and sign in. Click the otter icon. Select **Reconnect** if necessary, then check the `@handle` shown in the panel. Expand the readable-post count to see where the handle came from and which controls are available.
+
+Account detection works independently of the sidebar and Instagram’s display language when the page provides its signed-in viewer record. If ScrollOtter can’t confirm the active account against the current sign-in or navigation, it limits you to previews and read-only list comparisons. Reading posts and verifying actions are separate checks. They still rely on some English labels, including Like, Follow and the relationship dialogs.
 
 **Upgrading from Social Snoot:** Stop any session and close the panel. Update the files in the loaded `extension/` folder, then click **Reload** in `chrome://extensions`. If you moved the folder, use **Load unpacked** at its new location. Keep the existing installation until you have checked your settings and Activity. Removing the extension erases its local history. The ID `ljdhomolocjlndcipmacggficdfcneeo`, account storage keys and Mac helper protocol are unchanged. Reopen the panel, check your saved provider and grant desktop access if you use it.
 
@@ -63,7 +65,7 @@ Rules only supports Like and Save. AI also offers optional Follow and Comment. C
 
 ## Profile cleanup
 
-1. With one Instagram tab open, choose **Open my profile for cleanup**. When **Edit profile** is visible, select **Reconnect**.
+1. With one Instagram tab open, choose **Open my profile for cleanup**. Once your profile loads, select **Reconnect**. ScrollOtter can show your handle even if it cannot verify the editing controls and exact totals required to compare lists.
 2. Select **Compare followers and following**. ScrollOtter opens both lists, checks exact totals and compares readable handles. This makes no relationship changes.
 3. Review **Not following you back**, **Followers you don’t follow** or **Mutual follows**. Select individual accounts or choose **Select up to limit**. Filtering clears the selection. Creators listed in **Skip these creators** are protected.
 4. The live button runs only the selected follow-backs or unfollows. Both lists are rechecked for each target after pacing. An unfollow requires a confirmation dialog naming the target. ScrollOtter stops if the lists disagree, either list is incomplete, or 30 seconds have passed since checking the list the person was absent from. Close any remaining dialog and reconnect before starting over.
@@ -73,6 +75,7 @@ Follow-backs share the feed’s daily follow limit. Unfollows have a separate li
 ## Privacy and activity
 
 - **Chrome permissions:** `sidePanel` displays the controls, `scripting` reads and interacts with the active Instagram page, and `storage` keeps local data. Site access is restricted to `https://www.instagram.com/*`. `nativeMessaging` is optional. There is no ScrollOtter analytics endpoint or account server.
+- **Account verification:** ScrollOtter reads the signed-in viewer from Instagram’s page data. When the page exposes the numeric `ds_user_id` cookie, ScrollOtter checks it against the viewer ID. These checks happen locally and make no extra requests. The numeric ID is held in memory for the connection and is never saved or sent to an AI provider.
 - **Chrome local storage:** Per-handle preferences and attempts, including creator, post ID, time, outcome and attempted comment text. A reservation is written before dispatch. It stays recorded if delivery is uncertain, so that target and action will not be retried automatically. Activity shows the latest 100 matching attempts. Filter by action, creator or date, then **Export CSV** for all matching records. Timestamps in the export are UTC.
 - **Chrome session storage:** Reviewed post text, decisions, edits and selections. Expired reviews cannot be run or restored and are cleaned up on reconnect. Restarting Chrome or reloading the extension clears session storage. Comparison lists stay in the open panel.
 - **AI inputs:** An eligible post can include up to 500 characters of your instructions, 900 of caption and 400 of image description. No image, video or audio files are sent. Chrome AI and Apple Intelligence process the text locally. Codex and Claude send it to their respective services, including in previews. Captions, instructions and exported files can contain names and other personal data. Keep them private.
@@ -80,7 +83,7 @@ Follow-backs share the feed’s daily follow limit. Unfollows have a separate li
 
 ## Troubleshooting
 
-- **Cannot identify your account:** Open the English Home feed, close dialogs and allow navigation to load. Widen the browser or narrow the panel until the Profile label or the username beside **Switch** is visible, then reconnect. A nearby unlabeled avatar cannot prove who is signed in. Conflicting account evidence stops the session.
+- **Cannot identify your account:** Check that you’re signed in to the intended account. Close any open menus or dialogs, reload Instagram Home and select **Reconnect**. If the viewer record is missing, ScrollOtter looks for an explicit profile link or account switcher. A nearby avatar alone cannot prove ownership. If account details disagree or change during a session, ScrollOtter stops.
 - **No readable posts:** Scroll to a normal Home post with a visible author, post link and action controls. Reconnect for updated counts. Sponsored, duplicate, ambiguous and own posts are skipped. Instagram layout changes can make controls unreadable.
 - **Provider unavailable:** Check the selected provider, permission, helper and CLI sign-in. Try the sample test or choose Rules only. No helper is needed for profile cleanup.
 - **Unconfirmed action:** Check Instagram before taking any manual action. “Observed” means the expected state persisted on screen. Only Instagram can confirm server-side delivery.

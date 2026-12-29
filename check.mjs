@@ -214,6 +214,103 @@ try {
   await seed();
   await click('connect');
   await panel.locator('#start:enabled').waitFor();
+  const accountCheck = () => panel.evaluate(async () => {
+    const { connect } = await import('./session.js');
+    return (await connect()).owner;
+  });
+  const viewer = (id = '12345', username = 'Owner.Name') => feed.evaluate(({ id, username }) => {
+    const script = document.createElement('script');
+    script.type = 'application/json';
+    script.setAttribute('data-sjs', '');
+    script.textContent = JSON.stringify({ require: [['ScheduledServerJS', 'handle', null,
+      [{ __bbox: { define: [['PolarisViewer', [], { id, data: { id, username } }, 7365]] } }]]] });
+    document.head.append(script);
+  }, { id, username });
+  const prepareLike = () => panel.evaluate(async () => {
+    const { connect } = await import('./session.js');
+    const { call, owner, liveReady } = await connect();
+    const { post } = await call('next', { owner, seen: [] });
+    if (!post?.like || !post.comment) throw Error('Expected an eligible post');
+    window.tryAction = () => call('click', { owner, post, action: 'like', comment: '', skipLikes: 0 });
+    window.tryDraft = () => call('draft', { owner, post, action: 'comment', comment: 'Test draft', skipLikes: 0 });
+    return liveReady;
+  });
+  const blockedAction = async () => {
+    assert.deepEqual(await panel.evaluate(async () => {
+      try { await window.tryAction(); } catch (error) {
+        return { identityError: error.identityError, noClick: error.noClick };
+      }
+    }), { identityError: true, noClick: true });
+    assert.deepEqual(await actions(), []);
+  };
+  // The account record identifies the owner even before navigation mounts.
+  await feed.setViewportSize({ width: 320, height: 800 });
+  await feed.evaluate(() => {
+    document.documentElement.lang = 'es';
+    document.querySelector('nav').remove();
+    document.querySelector('article').insertAdjacentHTML('beforeend', '<a href="/postauthor/">postauthor</a>');
+    document.querySelector('main').insertAdjacentHTML('afterend',
+      '<aside><span>Sugerencias</span><a href="/suggested/">suggested</a></aside>');
+  });
+  await viewer();
+  assert.equal(await accountCheck(), 'owner.name');
+  await click('connect');
+  await panel.getByText('@owner.name', { exact: true }).waitFor();
+  assert.equal(await panel.locator('#live').isDisabled(), true);
+  await panel.fill('#includeWords', 'window');
+  await panel.selectOption('#limit', '1');
+  assert.match(await finish(), /Preview complete/);
+  assert.equal(await panel.locator('#selected').isDisabled(), true);
+  assert.equal(await prepareLike(), false);
+  await blockedAction();
+  const accountCookie = value => context.addCookies([{ name: 'ds_user_id', value, url: 'https://www.instagram.com/' }]);
+  await accountCookie('12345');
+  assert.equal(await prepareLike(), true);
+  await accountCookie('67890');
+  await blockedAction();
+  await context.clearCookies();
+  await feed.evaluate(() => {
+    document.documentElement.lang = 'ar';
+    document.documentElement.dir = 'rtl';
+    document.querySelector('svg[aria-label="Like"]').setAttribute('aria-label', 'إعجاب');
+  });
+  assert.equal(await accountCheck(), 'owner.name');
+  await feed.evaluate(() => {
+    document.documentElement.lang = 'es';
+    document.documentElement.dir = 'ltr';
+    document.querySelector('svg[aria-label="إعجاب"]').setAttribute('aria-label', 'Like');
+  });
+  await feed.setViewportSize({ width: 1280, height: 800 });
+  await feed.evaluate(() => document.body.insertAdjacentHTML('afterbegin',
+    '<nav aria-label="Navegación"><a href="/">Inicio</a><a href="/reels/">Vídeos</a><a href="/owner.name/">Perfil</a></nav>'));
+  assert.equal(await prepareLike(), true);
+  await feed.locator('nav a').last().evaluate(link => { link.href = '/changed/'; });
+  assert.equal(await panel.evaluate(async () => {
+    try { await window.tryDraft(); } catch (error) { return error.identityError; }
+  }), true);
+  assert.equal(await feed.inputValue('textarea'), '');
+  await blockedAction();
+  await feed.locator('nav a').last().evaluate(link => { link.href = '/owner.name/'; });
+  await feed.evaluate(() => document.querySelector('nav').insertAdjacentHTML('beforeend', '<a href="/other/">Profile</a>'));
+  await assert.rejects(accountCheck(), /multiple|disagree|conflict/i);
+  await feed.locator('nav a').last().evaluate((link) => link.remove());
+  await viewer('67890', 'other');
+  await assert.rejects(accountCheck(), /multiple|disagree|conflict/i);
+  await feed.locator('script[data-sjs]').last().evaluate((script) => script.remove());
+  await feed.locator('a[href="/postauthor/"]').evaluate((link) => link.remove());
+  assert.equal(await prepareLike(), true);
+  await feed.locator('script[data-sjs]').evaluate((script) => {
+    const data = JSON.parse(script.textContent);
+    const record = data.require[0][3][0].__bbox.define[0][2];
+    record.id = record.data.id = '67890';
+    script.textContent = JSON.stringify(data);
+  });
+  await blockedAction();
+  await panel.evaluate(() => { delete window.tryAction; delete window.tryDraft; });
+  await feed.setViewportSize({ width: 360, height: 800 });
+  await feed.reload();
+  await click('connect');
+  await panel.locator('#start:enabled').waitFor();
   // The compact rail can use ordinary divs. A nearby avatar alone is not proof of ownership.
   await feed.evaluate(() => {
     document.querySelector('nav').outerHTML = `
@@ -227,10 +324,6 @@ try {
       <nav aria-label="Stories"><a href="/decoy/"><img alt="decoy's profile picture"></a></nav></div>`;
     document.querySelector('main').insertAdjacentHTML('afterbegin',
       `<a href="/story/"><img alt="story's profile picture"></a>`);
-  });
-  const accountCheck = () => panel.evaluate(async () => {
-    const { connect } = await import('./session.js');
-    return (await connect()).owner;
   });
   await assert.rejects(accountCheck(), /Cannot identify/);
   await feed.locator('#avatar').evaluate(link => link.parentElement.setAttribute('aria-label', 'Profile'));
@@ -704,6 +797,7 @@ try {
   await panel.evaluate(() => chrome.storage.local.clear());
   await context.route('https://www.instagram.com/owner/', (route) => route.fulfill({
     contentType: 'text/html', body: `
+    <nav><a href="/owner/">Profile</a></nav>
     <main><header><a href="/accounts/edit/">Edit profile</a>
     <a href="/owner/followers/">2 followers</a><a href="/owner/following/">2 following</a></header></main>
     <script>
@@ -745,6 +839,52 @@ try {
   }));
   await click('openProfile');
   await feed.waitForURL('https://www.instagram.com/owner/');
+  await feed.evaluate(() => {
+    document.querySelector('nav').remove();
+    document.documentElement.lang = 'es';
+    document.querySelector('a[href="/accounts/edit/"]').textContent = 'Editar perfil';
+    document.querySelector('a[href="/owner/followers/"]').textContent = '2 seguidores';
+    document.querySelector('a[href="/owner/following/"]').textContent = '2 seguidos';
+  });
+  assert.equal(await accountCheck(), 'owner');
+  await viewer('12345', 'owner');
+  await click('connect');
+  await panel.getByText('@owner', { exact: true }).waitFor();
+  assert.equal(await panel.locator('#start').isDisabled(), true);
+  await feed.locator('header a[href^="/owner/"]').evaluateAll(links => links.forEach(link => { link.title = '2'; }));
+  await click('connect');
+  await panel.locator('#start:enabled').waitFor();
+  assert.match(await panel.locator('#totals').innerText(), /Comparison only/);
+  assert.match(await finish(), /Comparison complete/);
+  assert.equal(await panel.locator('#apply').isHidden(), true);
+  assert.equal(await panel.locator('#people input').count(), 0);
+  await feed.evaluate(() => document.body.insertAdjacentHTML('afterbegin',
+    '<nav><a href="/">Inicio</a><a href="/explore/">Explorar</a><a href="/owner/">Perfil</a></nav>'));
+  assert.deepEqual(await panel.evaluate(async () => {
+    const { connect } = await import('./session.js');
+    const { owner, counts, call } = await connect();
+    const args = { owner, ...counts, kind: 'following', author: 'outgoing', action: 'unfollow', expires: Date.now() + 30000 };
+    await call('open', { owner, kind: args.kind });
+    await call('click', args);
+    window.tryAction = () => call('confirm', args);
+    return { owner, counts };
+  }), { owner: 'owner', counts: { followers: 2, following: 2 } });
+  await feed.locator('nav').evaluate(nav => { nav.hidden = true; });
+  await blockedAction();
+  await feed.locator('nav').evaluate(nav => {
+    nav.hidden = false;
+    nav.lastElementChild.href = '/other/';
+  });
+  await blockedAction();
+  await panel.evaluate(() => { delete window.tryAction; });
+  await feed.locator('nav, [role=dialog]').evaluateAll(elements => elements.forEach(el => el.remove()));
+  await feed.locator('script[data-sjs]').evaluate((script) => {
+    const data = JSON.parse(script.textContent);
+    data.require[0][3][0].__bbox.define[0][2].data.username = 'other';
+    script.textContent = JSON.stringify(data);
+  });
+  await assert.rejects(accountCheck(), /disagree|multiple|conflict/i);
+  await feed.reload();
   await click('connect');
   await panel.locator('#cleanup').waitFor();
   await view('rules');

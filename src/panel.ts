@@ -38,9 +38,12 @@ let paused = false;
 function mode() {
   const cleanup = connection?.cleanup;
   start.textContent = cleanup ? 'Compare followers and following' : live.checked ? 'Start live session' : 'Preview feed';
-  byId('explain').textContent = live.checked
-    ? 'Enabled actions will run automatically, including any public comments. Instagram may restrict automated activity.'
-    : 'Review matches before sending anything.';
+  live.disabled = !!connection && !connection.liveReady;
+  byId('explain').textContent = live.disabled
+    ? 'Preview only. Reload Instagram Home and reconnect so ScrollOtter can verify the active account for live actions.'
+    : live.checked
+      ? 'Enabled actions will run automatically, including any public comments. Instagram may restrict automated activity.'
+      : 'Review matches before sending anything.';
   byId('mode').textContent = !connection ? '' : cleanup ? 'Profile cleanup' : live.checked ? 'Live' : view === 'run' ? 'Preview' : '';
   byId('mode').classList.toggle('live', live.checked);
 }
@@ -203,19 +206,23 @@ async function attach() {
     byId('openProfile').textContent = onProfile ? 'Return to Home feed' : 'Open my profile for cleanup';
     byId('account').textContent = `@${account.owner}`;
     if (info.cleanup) {
-      const { followers, following } = info.counts;
-      byId('totals').textContent = `${followers} ${followers === 1 ? 'follower' : 'followers'} · ${following} following`;
+      byId('totals').textContent = info.counts
+        ? `${info.counts.followers} ${info.counts.followers === 1 ? 'follower' : 'followers'} · ${info.counts.following} following`
+        : 'Account identified. To compare lists, ScrollOtter needs your profile editing controls and both exact totals. Reload your profile and reconnect.';
+      if (info.counts && !info.liveReady) byId('totals').textContent += ' · Comparison only. Reconnect to verify the active account before making changes.';
     } else {
       void providerChanged();
       const { readable, loaded, counts, sources } = info;
       byId('readiness').textContent = `${readable} of ${loaded} loaded ${loaded === 1 ? 'post' : 'posts'} readable`;
       const available = readable
         ? `Available before filters: ${actions.map(action => `${counts[action]} ${action}`).join(' · ')}. Reconnect to refresh.`
-        : 'Wait for posts to load. Check that captions, post links and controls are visible, then reconnect.';
+        : loaded ? 'Check for captions and post links. Some action buttons are recognized only in English.'
+        : 'Wait for posts to load, then reconnect.';
       byId('controls').textContent = `Account identified by ${sources.join(' and ')}. ${available}`;
       checks.open = !readable;
     }
-    nav.hidden = fields.disabled = start.disabled = false;
+    nav.hidden = fields.disabled = false;
+    start.disabled = !!info.cleanup && !info.counts;
     for (const tab of tabs) tab.disabled = false;
     show('run');
     if (problem) status(problem, true);
@@ -310,15 +317,15 @@ function displayGroup() {
   const action = group.value as Group;
   const term = search.value.toLowerCase().trim().replace(/^@/, '');
   const list = groups[action].filter(({ author }) => author.includes(term));
-  const mutual = action === 'mutual';
-  byId('apply').hidden = byId('choosePeople').hidden = mutual;
+  const readOnly = action === 'mutual' || !connection?.liveReady;
+  byId('apply').hidden = byId('choosePeople').hidden = readOnly;
   byId('groupInfo').textContent = `${list.length} ${list.length === 1 ? 'account' : 'accounts'}` +
-    (mutual ? '' : ` · ${groups.remaining[action]} actions left today`);
+    (readOnly ? '' : ` · ${groups.remaining[action]} actions left today`);
   // Filtering deliberately clears selection so hidden rows can never be sent.
   people.replaceChildren(...list.map(({ author, reason }) => {
     const li = element('li', '');
-    const label = element(mutual ? 'span' : 'label', `@${author}`);
-    if (!mutual) {
+    const label = element(readOnly ? 'span' : 'label', `@${author}`);
+    if (!readOnly) {
       const box = document.createElement('input');
       box.type = 'checkbox';
       box.value = author;
@@ -354,10 +361,11 @@ form.onsubmit = event => {
 
 async function begin(reviewed: boolean, selection?: CleanupSelection) {
   const account = connection;
-  if (!account || session || (reviewed && account.cleanup) || (selection && !account.cleanup)) return;
+  if (!account || session || (account.cleanup && (reviewed || !account.counts)) || (selection && !account.cleanup)) return;
   const values = validate(true);
   if (!values) return;
   const options: Options = { ...values, live: account.cleanup ? !!selection : reviewed || live.checked };
+  if (options.live && !account.liveReady) return status('Reload Instagram and reconnect to verify the active account.', true);
   if (staged && options.live) {
     show('rules');
     return status('Save your staged settings before running live, or reconnect to undo them.', true);
@@ -403,7 +411,7 @@ async function begin(reviewed: boolean, selection?: CleanupSelection) {
           unfollow: Math.max(0, values.unfollowCap - usedToday(rows, 'unfollow')),
         } };
         displayGroup();
-        status('Comparison complete. Select accounts to change.');
+        status(account.liveReady ? 'Comparison complete. Select accounts to change.' : 'Comparison complete. Results are read-only.');
       } else {
         if (!staged) await savePreferences(account, values);
         status(await run(account, options, signal, review.report, status, () => paused));

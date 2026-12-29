@@ -21,113 +21,30 @@ export function feed(args) {
         all(document, '[role="alert"], [role="status"], [aria-live="assertive"]').some((el) => shown(el) && /try again|restrict|blocked|failed|error|limit|slow down|couldn.t|suspicious/i.test(text(el)))) {
         return error('Check the Instagram prompt or error before continuing.');
     }
-    const postArea = 'article, [role="article"]';
-    const pageArea = 'main, [role="main"]';
-    const landmark = 'nav, [role="navigation"], aside, [role="complementary"], header, footer';
-    const localGroup = (el) => Boolean(el && el !== document.body && !el.matches(pageArea) &&
-        !el.querySelector(`${postArea}, ${pageArea}`));
-    const accounts = new Set();
-    const sources = new Set();
-    function identify(name, source) {
-        accounts.add(name);
-        sources.add(source);
-    }
-    const profileName = (a) => {
-        const name = handle(a);
-        return name && ['reels', 'explore', 'direct', 'stories', 'accounts'].includes(name) ? undefined : name;
-    };
-    // Instagram can render its sidebar as plain divs. Require two different
-    // visible destinations, not two copies of one icon or a page-wide wrapper.
-    const markers = new Map();
-    for (const el of all(document, 'a[href], svg[aria-label]')) {
-        if (el.closest(postArea))
-            continue;
-        const route = el instanceof HTMLAnchorElement
-            ? (el.getAttribute('href') === '/' ? 'home' : path(el).replace(/^\/|\/$/g, ''))
-            : (el.getAttribute('aria-label') || '').toLowerCase();
-        const name = ['direct/inbox', 'messenger'].includes(route) ? 'messages' : route;
-        if (['reels', 'messages', 'explore', 'home'].includes(name) && shown(el))
-            markers.set(el, name);
-    }
-    function inRail(link) {
-        const region = link.closest(landmark);
-        const destinations = new Set();
-        for (let group = link.parentElement; localGroup(group); group = group.parentElement) {
-            for (const [el, name] of markers) {
-                if (group.contains(el) && el.closest(landmark) === region)
-                    destinations.add(name);
-            }
-            if (destinations.size >= 2)
-                return true;
-        }
-        return false;
-    }
-    const avatarName = (img) => img?.alt.trim().match(/^@?([\w.]{1,30})['’]s profile picture$/i)?.[1].toLowerCase();
-    const profileLabel = (el) => Boolean(el.closest('[aria-label="Profile" i], [title="Profile" i]'));
-    for (const link of anchors(document)) {
-        const name = profileName(link);
-        if (!name || link.closest(postArea))
-            continue;
-        const avatar = all(link, 'img').find(shown);
-        if (!shown(link) && !avatar)
-            continue;
-        const labeled = text(link) === 'Profile' || profileLabel(link) ||
-            avatar?.alt === 'Profile' || all(link, '[aria-label="Profile" i]').some(shown);
-        const pictured = avatarName(avatar);
-        if (labeled && (!link.closest(pageArea) || link.closest('nav, [role="navigation"]')))
-            identify(name, 'Profile link');
-        // A suggested avatar can share a wrapper with the navigation rail.
-        // It can contradict verified evidence but cannot establish an owner by itself.
-        else if (avatar && inRail(link))
-            accounts.add(name);
-        else
-            continue;
-        if (pictured)
-            accounts.add(pictured);
-    }
-    for (const img of all(document, '[role="link"] img[alt], [role="button"] img[alt]')) {
-        const name = avatarName(img);
-        if (name && !img.closest(`a, ${postArea}`) && shown(img) && inRail(img)) {
-            if (profileLabel(img))
-                identify(name, 'sidebar avatar');
-            else
-                accounts.add(name);
-        }
-    }
-    // The desktop account row can be inside main. Only its own username link
-    // counts, never another profile in the suggestions or stories below.
-    for (const button of all(document, 'button, [role="button"]')) {
-        if (button.closest(postArea) || !shown(button) ||
-            !/^Switch( accounts)?$/i.test(text(button) || button.getAttribute('aria-label') || ''))
-            continue;
-        for (let row = button.parentElement; localGroup(row); row = row.parentElement) {
-            const links = anchors(row).filter(shown);
-            if (!links.length)
-                continue;
-            const name = profileName(links[0]);
-            if (name && links.every((link) => profileName(link) === name) && buttons(row).length === 1 &&
-                links.some((link) => text(link).toLowerCase().replace(/^@/, '') === name)) {
-                identify(name, 'account switcher');
-                for (const img of all(row, 'a img[alt]').filter(shown)) {
-                    const pictured = avatarName(img);
-                    if (pictured)
-                        accounts.add(pictured);
-                }
-            }
-            break;
-        }
-    }
+    const viewer = globalThis.scrollOtterViewer(args.viewer);
+    if ('error' in viewer)
+        return viewer;
+    const { accounts, sources } = globalThis.scrollOtterNavigation(viewer.username);
     const identityError = (message) => ({ ...error(message), identityError: true });
+    // The initial viewer record can outlive an in-page account switch.
+    const liveReady = viewer.hasCookie || sources.size > 0;
+    if (viewer.username) {
+        accounts.add(viewer.username);
+        sources.add('Instagram sign-in');
+    }
     if (accounts.size > 1)
         return identityError('Found multiple accounts. Close open menus, refresh Instagram and reconnect.');
     const owner = only([...accounts]);
     if (!owner || !sources.size)
         return {
-            ...identityError('Cannot identify the account. Widen Instagram until Profile appears in the sidebar, then reconnect.'),
+            ...identityError('Cannot identify the account. Check that you’re signed in, reload Instagram Home and reconnect.'),
             waitingForProfile: true,
         };
     if (command !== 'account' && args.owner !== owner)
         return identityError('Instagram account changed. Start a new session.');
+    if (!liveReady && (command === 'click' || command === 'draft' || command === 'verify')) {
+        return identityError('Cannot verify the active account for live actions. Reload Instagram Home and reconnect.');
+    }
     // Some layouts put the accessible name on the button instead of its SVG.
     // A nested icon and button with the same label count as one control.
     function iconButton(controls, names) {
@@ -230,7 +147,7 @@ export function feed(args) {
         for (const action of ['like', 'save', 'follow', 'comment']) {
             counts[action] = readable.filter(({ post }) => post[action] && (action !== 'comment' || post.caption)).length;
         }
-        return { owner, sources: [...sources], loaded: articles.length, readable: readable.length, counts };
+        return { owner, viewer, liveReady, sources: [...sources], loaded: articles.length, readable: readable.length, counts };
     }
     if (!articles.length && command !== 'locate')
         return error('No posts found. Wait for the home feed to load and try again.');

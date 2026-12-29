@@ -23,6 +23,13 @@ export function reviewPanel(current, busy, onDiscard) {
     function countSelected() {
         const checked = [...activity.querySelectorAll('input:checked:enabled')];
         const count = checked.length;
+        const account = current();
+        if (account && !account.cleanup && !account.liveReady) {
+            selected.disabled = true;
+            selected.textContent = 'Preview only';
+            byId('selectionDetail').textContent = 'Reload Instagram Home and reconnect to verify the active account.';
+            return;
+        }
         selected.textContent = `Run ${count} selected ${count === 1 ? 'action' : 'actions'} live`;
         selected.disabled = count === 0;
         byId('selectionDetail').textContent = actions.map(action => {

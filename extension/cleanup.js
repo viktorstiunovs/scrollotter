@@ -2,6 +2,8 @@ import { attemptKey, attempts, blocked, handles } from './rules.js';
 import { controls } from './session.js';
 export async function cleanup(account, options, signal, status, paused, selection) {
     const { owner } = account;
+    if (!account.counts)
+        throw new Error('Cannot verify both profile totals. Reload your profile and reconnect.');
     const { ready, step, send, wait } = controls(account, { ...options, live: true }, signal, status, paused);
     let baseline = account.counts;
     const rows = attempts(owner, await chrome.storage.local.get(null));
@@ -79,8 +81,8 @@ export async function cleanup(account, options, signal, status, paused, selectio
             return `${done} completed. ${skip}. Reconnect for updated totals.`;
         if (done) {
             const current = await account.call('account');
-            if (!current.cleanup || current.owner !== owner)
-                throw new Error('Account changed. Reconnect.');
+            if (!current.cleanup || current.owner !== owner || !current.counts)
+                throw new Error('Account or profile totals changed. Reconnect.');
             const delta = (current.counts.following - account.counts.following) * (action === 'follow' ? 1 : -1);
             if (current.counts.followers !== account.counts.followers || delta < 0 || delta > done)
                 throw new Error(changed);

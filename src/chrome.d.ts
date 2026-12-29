@@ -32,8 +32,8 @@ declare const chrome: {
     onUpdated: { addListener(callback: (id: number, changes: { url?: string; status?: string }, tab: BrowserTab) => void): void };
   };
   scripting: {
-    executeScript<A, R>(options: {
-      target: ScriptTarget; func: (args: A) => R; args: [A];
+    executeScript<A extends unknown[], R>(options: {
+      target: ScriptTarget; func: (...args: A) => R; args: A;
     }): Promise<{ documentId: string; result?: R }[]>;
   };
 };

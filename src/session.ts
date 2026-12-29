@@ -1,10 +1,11 @@
 import { feed } from './feed.js';
 import { profile } from './profile.js';
+import { installViewer } from './viewer.js';
 import { analyze, validDecision } from './providers.js';
 import { actions, attemptKey, attempts, blocked, excluded, interval, validComment, withinHours } from './rules.js';
 import type {
   Attempt, Command, Commands, Connection, Decision, FeedAction, FeedTarget, Options,
-  PageRequest, Post, Report, Settings, Status, Step, Target,
+  PageRequest, Post, Report, Settings, Status, Step, Target, Viewer,
 } from './types.js';
 
 export async function connect(): Promise<Connection> {
@@ -14,18 +15,21 @@ export async function connect(): Promise<Connection> {
   }
   const target: ScriptTarget = { tabId: tab.id };
   const func = new URL(tab.url).pathname === '/' ? feed : profile;
+  const [installed] = await chrome.scripting.executeScript({ target, func: installViewer, args: [] });
+  if (!installed?.documentId) throw new Error('Page unavailable. Reload Instagram and reconnect.');
+  target.documentIds = [installed.documentId];
+  let viewer: Viewer | undefined;
   async function call<K extends Command>(command: K, args?: Commands[K][0] & { owner: string }): Promise<Commands[K][1]> {
-    const request = { ...args, command } as PageRequest;
+    const request = { ...args, command, viewer } as PageRequest;
     for (let attempt = 0; ; attempt++) {
       const [frame] = await chrome.scripting.executeScript({ target, func, args: [request] });
-      if (!frame?.result || !frame.documentId || (target.documentIds && target.documentIds[0] !== frame.documentId)) {
+      if (!frame?.result || frame.documentId !== installed.documentId) {
         throw new Error('Page unavailable or changed. Reload Instagram and reconnect.');
       }
-      target.documentIds = [frame.documentId];
       const result = frame.result;
       if (!('error' in result)) return result;
-      // Only a missing initial navigation rail merits a retry. Never retry a dispatch.
-      if (command !== 'account' || !result.waitingForProfile || attempt === 6) {
+      // Only retry missing evidence on initial load. Never retry a dispatch.
+      if (viewer || command !== 'account' || !result.waitingForProfile || attempt === 6) {
         throw Object.assign(new Error(result.error), {
           noClick: result.noClick === true, identityError: result.identityError === true,
         });
@@ -33,7 +37,9 @@ export async function connect(): Promise<Connection> {
       await new Promise(resolve => setTimeout(resolve, 500));
     }
   }
-  return { ...await call('account'), call, tabId: tab.id };
+  const account = await call('account');
+  viewer = account.viewer;
+  return { ...account, call, tabId: tab.id };
 }
 
 export function select(post: Post, decision: Decision, options: Settings) {

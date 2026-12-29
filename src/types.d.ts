@@ -83,9 +83,14 @@ export interface FeedInfo {
 export interface ProfileInfo {
   owner: string;
   cleanup: true;
-  counts: Counts;
+  counts: Counts | null;
 }
-export type AccountInfo = FeedInfo | ProfileInfo;
+export interface Viewer {
+  id: string | null;
+  username: string | null;
+  hasCookie: boolean;
+}
+export type AccountInfo = (FeedInfo | ProfileInfo) & { viewer: Viewer; liveReady: boolean };
 export type FeedTarget = { post: Post; action: FeedAction; comment: string; skipLikes: number; expires?: number };
 export type ProfileTarget = Counts & { author: string; action: Relationship; kind: ListKind; expires: number };
 export type Target = FeedTarget | ProfileTarget;
@@ -105,9 +110,9 @@ export interface Commands {
 }
 export type Command = keyof Commands;
 export type Step = Exclude<Command, 'account'>;
-export type PageRequest = { command: 'account'; owner?: never } | {
+export type PageRequest = { viewer?: Viewer } & ({ command: 'account'; owner?: never } | {
   [K in Step]: { command: K; owner: string } & Commands[K][0]
-}[Step];
+}[Step]);
 export type PageResult = PageError | Commands[Command][1];
 export interface Call {
   (command: 'account'): Promise<AccountInfo>;

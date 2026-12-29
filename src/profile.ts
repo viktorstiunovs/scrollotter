@@ -14,38 +14,50 @@ export function profile(args: PageRequest): PageResult {
   const path = (a: HTMLAnchorElement) => a.origin === location.origin ? a.pathname.toLowerCase().replace(/\/$/, '') : '';
   const fail = (error: string) => ({ error, noClick: true });
   const owner = location.pathname.match(/^\/([\w.]{1,30})(?:\/(?:followers|following))?\/?$/)?.[1].toLowerCase();
-  const header = one(all(document, 'main header, [role=main] header').filter((el) =>
-    anchors(el).some((a) => path(a) === '/accounts/edit' && label(a) === 'Edit profile')));
   if (location.origin !== 'https://www.instagram.com' || document.visibilityState !== 'visible' ||
-      !owner || !header || (command !== 'account' && args.owner !== owner)) {
-    return { ...fail('Open your own Instagram profile with Edit profile visible, then reconnect.'), identityError: true };
+      !owner || (command !== 'account' && args.owner !== owner)) {
+    return { ...fail('Open your own Instagram profile and reconnect.'), identityError: true };
   }
-  if (anchors(document).some(a => a.closest('nav, [role=navigation]') &&
-      (label(a) === 'Profile' || a.querySelector('img[alt="Profile" i], [aria-label="Profile" i]')) && path(a) !== `/${owner}`)) {
+  const viewer = globalThis.scrollOtterViewer(args.viewer);
+  if ('error' in viewer) return viewer;
+  const { accounts, sources } = globalThis.scrollOtterNavigation(owner);
+  if ((viewer.username && viewer.username !== owner) || [...accounts].some(name => name !== owner)) {
     return { ...fail('The profile and signed-in account disagree. Reload Instagram and reconnect.'), identityError: true };
+  }
+  const liveReady = (viewer.username === owner && viewer.hasCookie) || sources.size > 0;
+  if (!liveReady && (command === 'click' || command === 'confirm' || command === 'verify')) {
+    return { ...fail('Cannot verify the active account for live actions. Reload your profile and reconnect.'), identityError: true };
+  }
+  const header = one(all(document, 'main header, [role=main] header').filter((el) =>
+    anchors(el).some((a) => path(a) === '/accounts/edit')));
+  if (!viewer.username && (!header || !['followers', 'following'].every(kind =>
+    anchors(header).some(a => path(a) === `/${owner}/${kind}`)))) {
+    return { ...fail('Open your own Instagram profile and reconnect.'), identityError: true };
   }
   if (all(document, '[role=alert], [role=status], [aria-live=assertive]').some((el) =>
       /restrict|blocked|try again|failed|error|limit|slow down|couldn.t|suspicious/i.test(text(el)))) {
     return fail('Check the Instagram notice before continuing.');
   }
+  const dialogs = all(document, '[role=dialog], [role=alertdialog], dialog[open]');
+  if (command === 'account' && dialogs.length) return fail('Close the open dialog, then reconnect on your profile.');
+  // Identifying the owner does not depend on being able to compare both lists.
+  const unavailable = (message: string) => command === 'account'
+    ? { owner, viewer, liveReady, cleanup: true as const, counts: null } : fail(message);
+  if (!header) return unavailable('Open your own profile with its editing controls and reconnect.');
   const lists = {} as Record<ListKind, HTMLAnchorElement>;
   const counts = {} as Counts;
   for (const kind of ['followers', 'following'] as const) {
     const link = one(anchors(header).filter((a) => path(a) === `/${owner}/${kind}`));
-    if (!link) return fail('Both profile list links must be visible. Refresh your profile and reconnect.');
-    const numbers = [text(link), ...all(link, '[title]').map((el) => el.title)]
+    if (!link) return unavailable('Both profile list links must be visible. Refresh your profile and reconnect.');
+    const numbers = [text(link), link.title, ...all(link, '[title]').map((el) => el.title)]
       .map((value) => value.trim().match(/^(\d{1,3}(?:,\d{3})+|\d+)(?:\s+(?:followers?|following))?$/i)?.[1])
       .filter((value): value is string => Boolean(value)).map((value) => Number(value.replaceAll(',', '')));
     const count = one([...new Set(numbers)]);
-    if (count === null || !Number.isSafeInteger(count)) return fail(`Cannot verify the exact ${kind} count. No cleanup actions available.`);
+    if (count === null || !Number.isSafeInteger(count)) return unavailable(`Cannot verify the exact ${kind} count. No cleanup actions available.`);
     lists[kind] = link;
     counts[kind] = count;
   }
-  const dialogs = all(document, '[role=dialog], [role=alertdialog], dialog[open]');
-  if (command === 'account') {
-    if (dialogs.length) return fail('Close the open dialog, then reconnect on your profile.');
-    return { owner, counts, cleanup: true };
-  }
+  if (command === 'account') return { owner, viewer, liveReady, counts, cleanup: true };
   if (!('kind' in args) || !['open', 'read', 'close', 'click', 'confirm', 'verify'].includes(command)) return fail('Invalid profile request.');
   const { kind } = args;
   if (kind !== 'followers' && kind !== 'following') return fail('Invalid profile request.');
