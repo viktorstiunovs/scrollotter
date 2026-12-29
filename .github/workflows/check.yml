@@ -9,7 +9,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest, windows-latest]
+        # GitHub's arm64 pool repeatedly timed out before assigning a Mac.
+        os: [ubuntu-24.04, macos-26-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
@@ -45,6 +46,9 @@ jobs:
           go vet ./...
           go test ./...
           go build .
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            GOARCH=arm64 go build -o "$RUNNER_TEMP/instagram-bridge-arm64" .
+          fi
       - name: Check Windows registration and reinstall on the disposable runner
         if: runner.os == 'Windows'
         working-directory: native
