@@ -93,7 +93,7 @@ The strict TypeScript source is in `src/`. Generated ES modules are committed in
 npm ci --ignore-scripts --no-audit --no-fund
 npm run typecheck
 npm test
-node node_modules/playwright/cli.js install chromium
+node node_modules/playwright/cli.js install --no-shell chromium
 npm run test:browser
 npm run package
 ```

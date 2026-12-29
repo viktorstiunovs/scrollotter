@@ -6,7 +6,7 @@ assignee:
   - '@astra'
   - '@terra'
 created_date: '2026-12-29T10:00:58Z'
-updated_date: '2026-12-29T10:45:52Z'
+updated_date: '2026-12-29T10:49:59Z'
 labels:
   - v2
 dependencies: []
@@ -23,9 +23,9 @@ People need a verifiable installable download, understandable privacy and setup 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A reproducible versioned archive contains only extension runtime assets with the manifest at its root and a checked extension identity.
+- [x] #1 A reproducible versioned archive contains only extension runtime assets with the manifest at its root and a checked extension identity.
 - [ ] #2 Continuous integration covers portable checks on desktop operating systems and detects stale generated outputs.
-- [ ] #3 Documentation covers install, upgrade, optional providers, privacy, troubleshooting and verification limitations. Narrow light and dark panel views pass a final review.
+- [x] #3 Documentation covers install, upgrade, optional providers, privacy, troubleshooting and verification limitations. Narrow light and dark panel views pass a final review.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -42,4 +42,8 @@ GitHub Actions workflow for Linux, macOS and Windows passes actionlint. Packagin
 Reviewed light and dark 320-pixel screenshots plus onboarding, filters, activity, cleanup and reconnect views. All 21 archive files match the working extension, including every module import. Confirmed all four pinned action revisions exist. The v1 manifest public key and Instagram host scope match; native access is now optional.
 
 The clean offline clone at 1f7eb29 regenerated the checked-in extension with zero differences. Strict checking, all 34 offline tests, Go test/vet/build, actionlint and Chromium on the extracted archive passed. Builds across time zones yielded an identical 49,724-byte scrollotter-2.0.0.zip, SHA-256 ff919cafac2c87fc5d7623a16e3cce8345b9d7b9511d63a80139d38e9e5dc5c2. The guide shows three real panel captures using synthetic accounts.
+
+Published main through the requested SSH origin. GitHub refs/heads/main, local HEAD and upstream matched 7bf7bad5ce64398ccfeb021a57d7c34073335aff. Downloaded the public source archive via the README link and compared its extension folder with all 21 tested ZIP entries; every file matched byte for byte. Tracking GitHub Actions run 52504045158 for desktop results.
+
+First hosted run: Linux passed npm install, clean rebuild, all offline tests and bridge checks, then exited 1 in the first second of the Playwright --with-deps setup. Public annotations exposed the step and code only; full logs require authentication. Windows passed its registration/reinstall smoke test. Checking a browser-only install on a supported runner image.
 <!-- SECTION:NOTES:END -->
