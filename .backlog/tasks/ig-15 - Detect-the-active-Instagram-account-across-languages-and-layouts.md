@@ -1,12 +1,12 @@
 ---
 id: IG-15
 title: Detect the active Instagram account across languages and layouts
-status: In Progress
+status: Done
 assignee:
   - '@astra'
   - '@terra'
 created_date: '2026-12-29T11:31:04Z'
-updated_date: '2026-12-29T11:53:54Z'
+updated_date: '2026-12-29T12:10:20Z'
 labels: []
 dependencies: []
 priority: high
@@ -22,9 +22,9 @@ ScrollOtter can fail to connect on compact and localized Instagram pages because
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Detect the current account on compact, wide and localized home pages without needing an English label or a visible sidebar. Recognize the owner on a localized own-profile page.
-- [ ] #2 Detect stale, conflicting and changed ownership before continuing. Never infer the owner from a suggested profile, post author, or arbitrary avatar. Preserve per-account data and live checks.
-- [ ] #3 Add regression coverage for different layouts and languages, remove width-based recovery advice and document the verification boundary.
+- [x] #1 Detect the current account on compact, wide and localized home pages without needing an English label or a visible sidebar. Recognize the owner on a localized own-profile page.
+- [x] #2 Detect stale, conflicting and changed ownership before continuing. Never infer the owner from a suggested profile, post author, or arbitrary avatar. Preserve per-account data and live checks.
+- [x] #3 Add regression coverage for different layouts and languages, remove width-based recovery advice and document the verification boundary.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -43,4 +43,14 @@ Reproduced the exact 2.0.0 width error with no navigation and a valid signed-in 
 The packaged test exposed Chrome dropping null object fields when passing arguments into executeScript, producing a false change on the second account check for legacy layouts. Confirmed the difference in a disposable browser and normalized the omitted fields. Added offline coverage. Profile comparisons also stay read-only if current sign-in or navigation cannot independently confirm a change, and confirmation checks the latest evidence even after navigation disappears.
 
 Independent review confirmed the feed and profile switch blockers are resolved. An offline clean install rebuilt all 22 runtime files from source, passed strict TypeScript and 38 tests, and reproduced the same 52,563-byte ZIP in a different time zone. Full Chromium verification using the extracted extension and intercepted pages passed, including profile changes and loss of navigation during confirmation. Added a final explicit assertion that a stale account cannot insert a comment draft.
+
+The final extracted ZIP passed the intercepted Chromium suite, including both no-draft and no-click assertions after a translated account switch. Clean clone 4285717 reproduced the runtime and archive byte for byte with no tracked or untracked differences. Chrome permissions and identity are unchanged. No live Instagram actions were sent.
+
+GitHub Actions run 52515215927 passed for 4285717 on Windows, Ubuntu and macOS, including the packaged Chromium test on each platform. GitHub published scrollotter-chrome artifact 18141504277. The anonymous main download matched every tested runtime file. https://github.com/viktorstiunovs/scrollotter/actions/runs/52515215927
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+ScrollOtter 2.0.1 identifies the signed-in viewer from Instagram page data without relying on sidebar width or translated labels. It checks account evidence before live actions and limits unconfirmed accounts to previews and read-only comparisons. Updated setup and troubleshooting guidance. Strict TypeScript, 38 offline tests, intercepted Chromium, a reproducible clean build, and the three desktop CI jobs passed. Live Instagram markup was not tested; some post and relationship controls still depend on English labels.
+<!-- SECTION:FINAL_SUMMARY:END -->
