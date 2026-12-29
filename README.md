@@ -4,11 +4,20 @@ ScrollOtter is a Chrome side panel for reviewing your Instagram Home feed and co
 
 The extension uses your existing Instagram session. It runs on desktop Chrome 123+ on Windows, macOS and Linux. It needs no separate login, backend, API key or desktop helper for rules, review, activity or profile cleanup.
 
+<details>
+<summary>See Session, Review and Profile cleanup with sample accounts</summary>
+<p>
+  <img src="artwork/session.png" height="420" alt="Rules-only preview with phrase and creator filters">
+  <img src="artwork/review.png" height="420" alt="Review with individual action checkboxes and an editable comment">
+  <img src="artwork/cleanup.png" height="420" alt="Profile comparison with one follower selected for a follow-back">
+</p>
+</details>
+
 **Start in preview.** Live actions change your Instagram account. Comments are public, and following a private account may send a request. Instagram can restrict accounts for automated activity. Check its [Terms of Use](https://help.instagram.com/581066165581870) before using live features. ScrollOtter is independent of Instagram and Meta.
 
 ## Install
 
-1. [Download the repository](https://github.com/viktorstiunovs/scrollotter/archive/refs/heads/main.zip) and extract it to a permanent folder. The ready-to-load extension is in `extension/`. If you have the smaller `scrollotter-2.0.0.zip` build, extract it and use the folder containing `manifest.json` directly.
+1. [Download the repository](https://github.com/viktorstiunovs/scrollotter/archive/refs/heads/main.zip) and extract it to a permanent folder. The ready-to-load extension is in `extension/`. For a smaller download, open a successful [GitHub Actions run](https://github.com/viktorstiunovs/scrollotter/actions/workflows/check.yml) and download the `scrollotter-chrome` artifact while signed in. Extract the artifact and the `scrollotter-2.0.0.zip` inside it. Use the folder containing `manifest.json`.
 2. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select that folder. Pin **ScrollOtter** in Chrome’s Extensions menu.
 3. Open [Instagram Home](https://www.instagram.com/) in English and sign in. Click the otter icon. Select **Reconnect** if necessary, then check the `@handle` shown in the panel. Expand the readable-post count to see where the handle came from and which controls are available.
 
