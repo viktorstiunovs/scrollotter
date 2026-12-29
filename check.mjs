@@ -7,8 +7,12 @@ import { chromium } from 'playwright';
 import { run, select } from './extension/session.js';
 
 // GitHub hides the runner log from signed-out readers. Keep the failing check visible.
+let failure;
+let watchdog;
 if (process.env.GITHUB_ACTIONS === 'true') {
+  Error.stackTraceLimit = 40;
   process.on('uncaughtExceptionMonitor', error => {
+    error = failure ?? error;
     const line = [...String(error?.stack).matchAll(/check\.mjs:(\d+):/g)].at(-1)?.[1] ?? 1;
     const message = String(error).slice(0, 1200).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
     console.error(`::error file=check.mjs,line=${line}::${message}`);
@@ -55,8 +59,19 @@ const fixture = `
 
 const directory = resolve(process.argv[2] ?? join(import.meta.dirname, 'extension'));
 const profile = await mkdtemp(join(tmpdir(), 'scrollotter-test-'));
+// evaluate() and teardown can stall without a Playwright timeout. Log only the API name.
+function progress(step) {
+  clearTimeout(watchdog);
+  const stalled = new Error(`No browser test progress for 90s. Last step: ${step}`);
+  watchdog = setTimeout(() => { throw failure ?? stalled; }, 90000).unref();
+}
+if (process.env.GITHUB_ACTIONS === 'true') progress('launch Chromium');
 const context = await chromium.launchPersistentContext(profile, {
   channel: 'chromium', headless: true, serviceWorkers: 'allow',
+  logger: {
+    isEnabled: name => process.env.GITHUB_ACTIONS === 'true' && name === 'api',
+    log: (_, __, step) => progress(step),
+  },
   args: [`--disable-extensions-except=${directory}`, `--load-extension=${directory}`],
   viewport: { width: 360, height: 800 },
 });
@@ -66,7 +81,10 @@ try {
   await context.route(/^https?:\/\//, (route) => route.request().url() === 'https://www.instagram.com/'
     ? route.fulfill({ contentType: 'text/html; charset=utf-8', body: fixture })
     : route.abort());
-  const feed = context.pages()[0];
+  // The initial blank page predates the persistent context's API logger.
+  const [blank] = context.pages();
+  const feed = await context.newPage();
+  await blank.close();
   await feed.goto('https://www.instagram.com/');
   const panel = await context.newPage();
   await panel.addInitScript((reply) => {
@@ -1380,7 +1398,11 @@ try {
   assert.deepEqual(await actions(), []);
   assert.deepEqual(errors, []);
   console.log('Passed: feed and action protections, AI selection, rules only, like limits, review recovery, activity export, pause/stop, relationship changes, follow-back and unfollow.');
+} catch (error) {
+  failure = error;
+  throw error;
 } finally {
   await context.close();
   await rm(profile, { recursive: true, force: true });
+  clearTimeout(watchdog);
 }
