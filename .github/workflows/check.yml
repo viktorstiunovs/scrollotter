@@ -65,11 +65,11 @@ jobs:
       # Hosted images already include Chrome libraries. Extensions use full Chromium.
       - name: Install Playwright Chromium
         run: node node_modules/playwright/cli.js install --no-shell chromium
+      - name: Extract the packaged extension
+        shell: pwsh
+        run: Expand-Archive -LiteralPath (Get-Item 'dist/scrollotter-*.zip').FullName -DestinationPath 'dist/unpacked'
       - name: Test the packaged extension against an intercepted feed
-        shell: bash
-        run: |
-          unzip -q dist/scrollotter-*.zip -d dist/unpacked
-          node check.mjs dist/unpacked
+        run: node check.mjs dist/unpacked
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: runner.os == 'Linux'
         with:

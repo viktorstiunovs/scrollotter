@@ -6,7 +6,7 @@ assignee:
   - '@astra'
   - '@terra'
 created_date: '2026-12-29T10:00:58Z'
-updated_date: '2026-12-29T10:49:59Z'
+updated_date: '2026-12-29T10:54:44Z'
 labels:
   - v2
 dependencies: []
@@ -46,4 +46,6 @@ The clean offline clone at 1f7eb29 regenerated the checked-in extension with zer
 Published main through the requested SSH origin. GitHub refs/heads/main, local HEAD and upstream matched 7bf7bad5ce64398ccfeb021a57d7c34073335aff. Downloaded the public source archive via the README link and compared its extension folder with all 21 tested ZIP entries; every file matched byte for byte. Tracking GitHub Actions run 52504045158 for desktop results.
 
 First hosted run: Linux passed npm install, clean rebuild, all offline tests and bridge checks, then exited 1 in the first second of the Playwright --with-deps setup. Public annotations exposed the step and code only; full logs require authentication. Windows passed its registration/reinstall smoke test. Checking a browser-only install on a supported runner image.
+
+Run 52504756256: Ubuntu 24.04 passed all checks and uploaded the artifact. Windows passed all build, test, native registration and Chromium install steps. Its bash extraction step failed immediately with command-not-found exit 127. The runner lacks unzip, so use the hosted PowerShell archive command and run the actual test in its own step.
 <!-- SECTION:NOTES:END -->
