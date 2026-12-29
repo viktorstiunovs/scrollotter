@@ -36,6 +36,8 @@ struct Assistant {
 
     // sendNativeMessage starts a fresh process for each length-prefixed JSON request.
     static func main() async {
+        let arguments = CommandLine.arguments.dropFirst()
+        guard arguments.isEmpty || (arguments.count == 1 && arguments.first == "chrome-extension://ljdhomolocjlndcipmacggficdfcneeo/") else { return }
         let input = FileHandle.standardInput
         let header = input.readData(ofLength: 4)
         guard header.count == 4 else { return }
@@ -43,7 +45,9 @@ struct Assistant {
         guard size > 0, size <= 32768 else { return }
         let response: Data
         do {
-            let post = try JSONDecoder().decode(Post.self, from: input.readData(ofLength: Int(size)))
+            let payload = input.readData(ofLength: Int(size))
+            guard payload.count == Int(size) else { return }
+            let post = try JSONDecoder().decode(Post.self, from: payload)
             let provider = post.provider ?? "apple"
             if provider != "apple" {
                 let cli = try Subscription(provider)

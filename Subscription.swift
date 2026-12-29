@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 struct ProviderError: Error {
     let message: String
@@ -78,27 +79,58 @@ struct Subscription {
         process.arguments = arguments
         process.currentDirectoryURL = folder
         process.environment = ["HOME": NSHomeDirectory(), "PATH": path, "TMPDIR": NSTemporaryDirectory(), "LANG": "en_US.UTF-8"]
-        let input = Pipe()
-        let file = folder.appendingPathComponent("result")
-        fm.createFile(atPath: file.path, contents: nil)
-        let output = try FileHandle(forWritingTo: file)
-        defer { try? output.close() }
+        let inputFile = folder.appendingPathComponent("input")
+        guard fm.createFile(atPath: inputFile.path, contents: Data(prompt.utf8), attributes: [.posixPermissions: 0o600]) else {
+            throw ProviderError("\(tool) could not respond. Check subscription access, usage limits and CLI version.")
+        }
+        let input = try FileHandle(forReadingFrom: inputFile)
+        defer { try? input.close() }
+        try fm.removeItem(at: inputFile)
+        let output = Pipe()
         process.standardInput = input
         process.standardOutput = output
         process.standardError = login && tool == "codex" ? output : FileHandle.nullDevice
-        let finished = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in finished.signal() }
-        try process.run()
-        try input.fileHandleForWriting.write(contentsOf: Data(prompt.utf8))
-        try input.fileHandleForWriting.close()
-        if finished.wait(timeout: .now() + (login ? 6 : 60)) == .timedOut {
-            process.terminate()
-            throw ProviderError("\(tool) timed out. Check the CLI and try again.")
-        }
-        guard login || process.terminationStatus == 0 else {
+        let fd = output.fileHandleForReading.fileDescriptor
+        guard fcntl(fd, F_SETFL, O_NONBLOCK) != -1 else {
             throw ProviderError("\(tool) could not respond. Check subscription access, usage limits and CLI version.")
         }
-        guard try output.offset() < 262144 else { throw ProviderError("Provider response too large.") }
-        return try Data(contentsOf: file)
+        try process.run()
+        defer {
+            if process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+                process.waitUntilExit()
+            }
+            try? output.fileHandleForReading.close()
+        }
+        let deadline = ProcessInfo.processInfo.systemUptime + (login ? 6 : 60)
+        var result = Data()
+        var buffer = [UInt8](repeating: 0, count: 8192)
+        while true {
+            let running = process.isRunning
+            if running && ProcessInfo.processInfo.systemUptime >= deadline {
+                throw ProviderError("\(tool) timed out. Check the CLI and try again.")
+            }
+            let count = read(fd, &buffer, min(buffer.count, 262144 - result.count))
+            if count > 0 {
+                result.append(contentsOf: buffer.prefix(count))
+                if result.count >= 262144 {
+                    throw ProviderError("Provider response too large.")
+                }
+                continue
+            }
+            if count < 0 && errno != EAGAIN && errno != EINTR {
+                throw ProviderError("\(tool) could not respond. Check subscription access, usage limits and CLI version.")
+            }
+            if !running { break }
+            usleep(10000)
+        }
+        guard process.terminationStatus == 0 else {
+            if login {
+                throw ProviderError(tool == "codex" ? "Run codex login and sign in with ChatGPT." :
+                    "Run claude auth login and sign in with your Claude subscription.")
+            }
+            throw ProviderError("\(tool) could not respond. Check subscription access, usage limits and CLI version.")
+        }
+        return result
     }
 }
