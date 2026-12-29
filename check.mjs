@@ -59,8 +59,8 @@ const fixture = `
 
 const directory = resolve(process.argv[2] ?? join(import.meta.dirname, 'extension'));
 const profile = await mkdtemp(join(tmpdir(), 'scrollotter-test-'));
-// Hosted Intel Macs can emit the download event but never finish the native save.
-const readBlob = process.env.RUNNER_ENVIRONMENT === 'github-hosted' && process.platform === 'darwin' && process.arch === 'x64';
+// Hosted Intel Macs can stop responding after a download starts, even with saves denied.
+const interceptExport = process.env.RUNNER_ENVIRONMENT === 'github-hosted' && process.platform === 'darwin' && process.arch === 'x64';
 // evaluate() and teardown can stall without a Playwright timeout. Log only the API name.
 function progress(step) {
   clearTimeout(watchdog);
@@ -69,7 +69,7 @@ function progress(step) {
 }
 if (process.env.GITHUB_ACTIONS === 'true') progress('launch Chromium');
 const context = await chromium.launchPersistentContext(profile, {
-  channel: 'chromium', headless: true, serviceWorkers: 'allow', acceptDownloads: !readBlob,
+  channel: 'chromium', headless: true, serviceWorkers: 'allow',
   logger: {
     isEnabled: name => process.env.GITHUB_ACTIONS === 'true' && name === 'api',
     log: (_, __, step) => progress(step),
@@ -119,22 +119,26 @@ try {
   await feed.bringToFront();
   const click = (id) => panel.locator(`#${id}`).evaluate((el) => el.click());
   const download = async (id, name) => {
-    if (readBlob) await panel.evaluate(() => {
-      // Retain the actual Blob even if its URL is revoked before the event reaches Node.
-      const create = URL.createObjectURL;
-      URL.createObjectURL = blob => {
-        URL.createObjectURL = create;
-        const url = create.call(URL, blob);
-        window.downloaded = { url, blob };
-        return url;
-      };
-    });
+    if (interceptExport) {
+      const file = await panel.locator(`#${id}`).evaluate(async button => {
+        // The extension clicks a detached anchor, so its event never reaches document.
+        const links = [];
+        HTMLAnchorElement.prototype.click = function () {
+          this.addEventListener('click', event => {
+            event.preventDefault();
+            links.push(this);
+          }, { once: true });
+          HTMLElement.prototype.click.call(this);
+        };
+        try { button.click(); } finally { delete HTMLAnchorElement.prototype.click; }
+        if (links.length !== 1 || links[0].protocol !== 'blob:') throw Error('Expected one Blob export.');
+        return { name: links[0].download, body: await (await fetch(links[0].href)).text() };
+      });
+      assert.equal(file.name, name);
+      return file.body;
+    }
     const [file] = await Promise.all([panel.waitForEvent('download'), click(id)]);
     assert.equal(file.suggestedFilename(), name);
-    if (readBlob) {
-      assert.equal(await panel.evaluate(() => window.downloaded.url), file.url());
-      return panel.evaluate(() => window.downloaded.blob.text());
-    }
     return readFile(await file.path(), 'utf8');
   };
   const screenshot = async (name) => {
