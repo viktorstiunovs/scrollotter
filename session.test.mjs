@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cleanup } from './extension/cleanup.js';
 import { discardReview, lifetime, restoreReview, saveReview } from './extension/review.js';
-import { connect, controls, run } from './extension/session.js';
+import { clearHold, connect, controls, run } from './extension/session.js';
 import { defaults } from './extension/settings.js';
 
 const post = { author: 'creator', id: 'one', caption: 'Film', description: '', published: '', likes: null,
@@ -16,18 +16,242 @@ const noop = () => {};
 
 function fixture(t) {
   const data = {};
-  const local = {
-    get: async () => ({ ...data }),
-    set: async fields => Object.assign(data, structuredClone(fields)),
-    remove: async key => { delete data[key]; },
-  };
+  if (!navigator.locks) {
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: (_, fn) => fn() } });
+    t.after(() => { delete navigator.locks; });
+  }
+  const storage = values => ({
+    get: async () => ({ ...values }),
+    set: async fields => Object.assign(values, structuredClone(fields)),
+    remove: async key => { delete values[key]; },
+  });
   globalThis.chrome = {
-    storage: { local },
+    storage: { local: storage(data), session: storage({}) },
     tabs: { query: async () => [{ id: account.tabId, active: true }] },
   };
   t.after(() => { delete globalThis.chrome; });
   return data;
 }
+
+test('a verified warning survives reconnection and only a fresh check for the same owner can clear it', async t => {
+  const data = fixture(t);
+  const signal = new AbortController().signal;
+  const viewer = { id: '123', username: 'owner', hasCookie: true };
+  const current = { owner: 'owner', viewer, liveReady: true };
+  const warning = { error: 'Resolve the warning', restrictedOwner: 'owner', noClick: true };
+  let response = warning;
+  const calls = [];
+  chrome.tabs.query = async () => [{ id: 7, active: true, url: 'https://www.instagram.com/' }];
+  chrome.scripting = { executeScript: async ({ args }) => {
+    if (args.length) calls.push(args[0].command);
+    return [{ documentId: 'live', result: args.length ? response : undefined }];
+  } };
+  await assert.rejects(connect(), /Resolve the warning/);
+  assert.deepEqual(calls, ['account']);
+  assert.deepEqual(Object.keys(data), ['hold:owner']);
+  assert.equal(typeof data['hold:owner'], 'string');
+  assert.ok(!data['hold:owner'].includes(warning.error));
+  response = current;
+  const active = await connect();
+  assert.equal(active.held, true);
+  for (const command of ['draft', 'click', 'prompt', 'confirm']) {
+    await assert.rejects(active.call(command, { owner: 'owner' }), { noClick: true, message: /on hold/ });
+  }
+  assert.deepEqual(calls, ['account', 'account']);
+  response = { post };
+  assert.deepEqual(await active.call('next', { owner: 'owner', seen: [] }), { post });
+  for (response of [warning, { ...current, owner: 'other' }, { ...current, liveReady: false },
+    { ...warning, restrictedOwner: 'other' }]) {
+    await assert.rejects(clearHold(active, signal));
+    assert.deepEqual(Object.keys(data), ['hold:owner']);
+  }
+  response = current;
+  await assert.rejects(clearHold(active, AbortSignal.abort()), { name: 'AbortError' });
+  assert.ok(data['hold:owner']);
+  data['hold:other'] = true;
+  await clearHold(active, signal);
+  assert.equal(active.held, false);
+  assert.deepEqual(data, { 'hold:other': true });
+  assert.ok(calls.every(command => command === 'account' || command === 'next'));
+});
+
+test('a concurrent warning supersedes a pending manual recheck', async t => {
+  const data = fixture(t);
+  data['hold:owner'] = 'first';
+  const active = { ...account, held: true, call: async () => {
+    data['hold:owner'] = 'newer';
+    return { owner: account.owner, liveReady: true };
+  } };
+  await assert.rejects(clearHold(active, new AbortController().signal), /on hold/);
+  assert.equal(active.held, true);
+  assert.equal(data['hold:owner'], 'newer');
+});
+
+test('a failed hold write blocks reconnects without masking a newer saved warning', async t => {
+  const data = fixture(t);
+  const signal = new AbortController().signal;
+  const full = async () => { throw Error('Storage full'); };
+  chrome.storage.local.set = full;
+  chrome.tabs.query = async () => [{ id: 7, active: true, url: 'https://www.instagram.com/' }];
+  let response;
+  chrome.scripting = { executeScript: async ({ args }) =>
+    [{ documentId: 'live', result: args.length ? response : undefined }] };
+  for (const temporary of [true, false]) {
+    if (!temporary) chrome.storage.session.set = full;
+    response = { error: 'Resolve the warning', restrictedOwner: 'owner', noClick: true };
+    await assert.rejects(connect(), /Could not save a permanent hold/);
+    assert.deepEqual(data, {});
+    assert.equal(!!(await chrome.storage.session.get(null))['hold:owner'], temporary);
+    response = { owner: 'owner', liveReady: true, viewer: { username: 'owner' } };
+    const active = await connect();
+    assert.equal(active.held, true);
+    await assert.rejects(active.call('click', target), /on hold/);
+    const remove = chrome.storage.local.remove;
+    chrome.storage.local.remove = async () => { throw Error('Cannot remove hold'); };
+    await assert.rejects(clearHold(active, signal), /Cannot remove hold/);
+    assert.equal((await connect()).held, true);
+    chrome.storage.local.remove = remove;
+    await assert.rejects(clearHold({ ...active, call: async () => {
+      data['hold:owner'] = 'another panel';
+      return response;
+    } }, signal), /on hold/);
+    assert.equal(data['hold:owner'], 'another panel');
+    await clearHold(active, signal);
+    assert.equal((await connect()).held, false);
+  }
+});
+
+test('holds block automatic and reviewed runs, drafts and profile changes, but allow previews and comparisons', async t => {
+  const data = fixture(t);
+  data['hold:owner'] = true;
+  const signal = new AbortController().signal;
+  const calls = [];
+  const counts = { followers: 0, following: 0 };
+  const call = async command => {
+    calls.push(command);
+    if (command === 'account') return { owner: account.owner, cleanup: true, counts, liveReady: true };
+    if (command === 'next') return { post };
+    assert.fail(`Unexpected ${command} during a hold`);
+  };
+  const feed = { ...account, call };
+  const profile = { ...feed, cleanup: true, counts: { followers: 1, following: 1 } };
+  const queue = [{ post, decision, actions: ['like'] }];
+  for (const settings of [options, { ...options, queue }]) {
+    await assert.rejects(run(feed, settings, signal, () => noop, noop), /on hold/);
+  }
+  await assert.rejects(controls(feed, options, signal, noop, () => false).step('draft', target), /on hold/);
+  for (const action of ['follow', 'unfollow']) {
+    await assert.rejects(cleanup(profile, defaults, signal, noop, () => false, { action, names: ['creator'] }), /on hold/);
+  }
+  assert.deepEqual(calls, []);
+  await run(feed, { ...options, live: false }, signal, () => noop, noop);
+  await cleanup(profile, defaults, signal, noop, () => false);
+  assert.deepEqual(calls, ['next', 'account', 'account']);
+  assert.deepEqual(data, { 'hold:owner': true });
+});
+
+test('a hold arriving during reservation prevents a click; after opening a prompt it preserves the attempt', async t => {
+  const data = fixture(t);
+  const signal = new AbortController().signal;
+  const calls = [];
+  const call = async command => {
+    calls.push(command);
+    if (command === 'click') return { clicked: true };
+    if (command === 'prompt') {
+      data['hold:owner'] = true;
+      return { ready: true };
+    }
+    assert.fail(`Unexpected ${command}`);
+  };
+  const session = () => controls({ ...account, call }, options, signal, noop, () => false);
+  const save = chrome.storage.local.set;
+  chrome.storage.local.set = fields => save({ ...fields, 'hold:owner': true });
+  await assert.rejects(session().send({ ...entry }, target, []), /on hold/);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(data, { 'hold:owner': true });
+  delete data['hold:owner'];
+  chrome.storage.local.set = save;
+  const pending = { key: 'owner:unfollow:creator', action: 'unfollow', time: 1, author: 'creator' };
+  await assert.rejects(session().send(pending, { action: 'unfollow', author: 'creator' }, []), /on hold/);
+  assert.deepEqual(calls, ['click', 'prompt']);
+  assert.deepEqual(data[pending.key], pending);
+});
+
+test('a warning on verification keeps the single uncertain attempt and prevents any second action', async t => {
+  const data = fixture(t);
+  t.mock.method(globalThis, 'setTimeout', callback => queueMicrotask(callback));
+  chrome.tabs.query = async () => [{ id: 7, active: true, url: 'https://www.instagram.com/' }];
+  const calls = [];
+  chrome.scripting = { executeScript: async ({ args }) => {
+    const command = args[0]?.command;
+    if (command) calls.push(command);
+    const result = {
+      account: { owner: 'owner', viewer: { username: 'owner' }, liveReady: true },
+      next: { post: { ...post, save: true } },
+      click: { clicked: true },
+      verify: { error: 'Resolve the warning', restrictedOwner: 'owner', noClick: true },
+    }[command];
+    return [{ documentId: 'live', result }];
+  } };
+  const active = await connect();
+  await assert.rejects(run(active, { ...options, save: true }, new AbortController().signal, () => noop, noop),
+    /Resolve the warning/);
+  assert.deepEqual(calls, ['account', 'next', 'click', 'verify']);
+  assert.equal(active.held, true);
+  assert.equal(typeof data['hold:owner'], 'string');
+  assert.equal(data[entry.key].action, 'like');
+  assert.ok(!data[entry.key].confirmed);
+  assert.equal(data['owner:save:one'], undefined);
+});
+
+test('a full shared allowance avoids scrolling live, requesting AI, preparing drafts and opening cleanup lists', async t => {
+  const data = fixture(t);
+  const signal = new AbortController().signal;
+  const call = () => assert.fail('Reached the page with no remaining live actions');
+  const settings = { ...options, provider: 'codex', comment: true, totalCap: 1 };
+  const queue = [{ post, decision, actions: ['comment'] }];
+  data['owner:unfollow:peter'] = { time: Date.now() - 60000 };
+  for (const live of [settings, { ...settings, queue }, { ...settings, totalCap: 0 }]) {
+    assert.match(await run({ ...account, call }, live, signal, () => noop, noop), /24-hour action limit.*0 AI requests/);
+  }
+  const profile = { ...account, call, cleanup: true, counts: { following: 1, followers: 1 } };
+  for (const action of ['follow', 'unfollow']) {
+    const result = await cleanup(profile, settings, signal, noop, () => false, { action, names: ['creator'] });
+    assert.match(result, /0 completed.*24-hour action limit/);
+  }
+  assert.deepEqual(Object.keys(data), ['owner:unfollow:peter']);
+});
+
+test('previews allocate the last slot once per post and live reviews cannot overrun it', async t => {
+  const data = fixture(t);
+  t.mock.method(globalThis, 'setTimeout', callback => queueMicrotask(callback));
+  const signal = new AbortController().signal;
+  const settings = { ...options, totalCap: 2, limit: 3, save: true };
+  data['owner:follow:earlier'] = { time: Date.now() - 60000 };
+  data['someone:save:one'] = Date.now();
+  const item = { ...post, save: true, comment: true };
+  const updates = [];
+  const calls = [];
+  const call = async (command, args) => {
+    if (command === 'next') return { post: { ...item, id: String(args.seen.length) } };
+    calls.push(command);
+    if (command === 'locate') return { post: item };
+    if (command === 'click') return { clicked: true };
+    if (command === 'verify') return { confirmed: true };
+    assert.fail(`Unexpected ${command}`);
+  };
+  const report = (_, __, ___, suggestions) => (outcome, reason) => updates.push({ suggestions, outcome, reason });
+  await run({ ...account, call }, { ...settings, live: false }, signal, report, noop);
+  assert.deepEqual(updates[0].suggestions, ['like']);
+  assert.match(updates[0].outcome, /24-hour action limit/);
+  assert.deepEqual(updates.slice(1).map(row => row.reason), ['24-hour action limit', '24-hour action limit']);
+  assert.equal(Object.keys(data).length, 2);
+  const queue = [{ post: item, decision: { ...decision, comment: 'Great lighting!' }, actions: ['like', 'save', 'comment'] }];
+  await run({ ...account, call }, { ...settings, queue, provider: 'codex', comment: true }, signal, report, noop);
+  assert.deepEqual(calls, ['locate', 'click', 'verify', 'verify', 'verify', 'verify']);
+  assert.equal(data[entry.key].confirmed, true);
+  assert.equal(Object.keys(data).length, 3);
+});
 
 test('a replaced tab cancels delayed account checks and the next connection pins its own document', async t => {
   fixture(t);

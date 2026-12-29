@@ -1,10 +1,10 @@
-import { clearHistoryView, showHistory } from './activity.js';
+import { clearHistoryView, showHistory, showRuleAllowance } from './activity.js';
 import { cleanup } from './cleanup.js';
 import { applySettings, cancelProbe, placeTargets, providerChanged, settings, setupTransfer } from './preferences.js';
 import { reviewPanel } from './review-panel.js';
 import { discardReview, restoreReview } from './review.js';
-import { actions, attempts, handles, phrases, usedToday } from './rules.js';
-import { connect, run } from './session.js';
+import { actions, attempts, handles, phrases, remaining24h, usedToday } from './rules.js';
+import { clearHold, connect, holdKey, holdMessage, run } from './session.js';
 import { defaults, readSettings } from './settings.js';
 import { button, byId, element, input, message, status } from './ui.js';
 const form = document.forms[0];
@@ -17,6 +17,7 @@ const pause = button('pause');
 const live = input('live');
 const provider = byId('provider', 'select');
 const reconnect = button('connect');
+const recheck = button('recheck');
 const checks = byId('checks', 'details');
 const progress = byId('progress', 'progress');
 const group = byId('group', 'select');
@@ -34,8 +35,14 @@ let attachment = new AbortController();
 let reconnectTimer;
 let reconnectAfterStop = false;
 let paused = false;
+let checkingHold = false;
 function mode() {
     const cleanup = connection?.cleanup;
+    byId('hold').hidden = !connection?.held;
+    recheck.disabled = !!session || checkingHold || !connection?.liveReady;
+    live.disabled = !!connection && (!!connection.held || !connection.liveReady);
+    if (live.disabled)
+        live.checked = false;
     const budget = byId('budget');
     const requests = Math.min(input('aiLimit').valueAsNumber, Number(byId('limit', 'select').value));
     budget.hidden = provider.value === 'rules' || !Number.isInteger(requests) || requests < 0;
@@ -43,12 +50,13 @@ function mode() {
         ? `Up to ${requests} AI ${requests === 1 ? 'request' : 'requests'} per pass. Adjust in Rules.`
         : 'AI requests are off. Raise the limit in Rules or choose Rules only.';
     start.textContent = cleanup ? 'Compare followers and following' : live.checked ? 'Start live session' : 'Preview feed';
-    live.disabled = !!connection && !connection.liveReady;
-    byId('explain').textContent = live.disabled
-        ? 'Preview only. Reload Instagram Home so ScrollOtter can verify the active account for live actions.'
-        : live.checked
-            ? 'Enabled actions will run automatically, including any public comments. Instagram may restrict automated activity.'
-            : 'Review matches before sending anything.';
+    byId('explain').textContent = connection?.held && connection.liveReady
+        ? 'Preview only while live actions are on hold.'
+        : live.disabled
+            ? 'Preview only. Reload Instagram Home so ScrollOtter can verify the active account for live actions.'
+            : live.checked
+                ? 'Enabled actions will run automatically, including any public comments. Instagram may restrict automated activity.'
+                : 'Review matches before sending anything.';
     byId('mode').textContent = !connection ? '' : cleanup ? 'Profile cleanup' : live.checked ? 'Live' : view === 'run' ? 'Preview' : '';
     byId('mode').classList.toggle('live', live.checked);
 }
@@ -117,11 +125,11 @@ for (const tab of tabs)
         if (!account || session)
             return;
         show(tab.dataset.view);
-        if (view === 'history') {
+        if (view === 'history' || view === 'rules') {
             try {
                 const stored = await chrome.storage.local.get(null);
                 if (account === connection)
-                    showHistory(account, stored, saved);
+                    showHistory(account, stored, view === 'history' ? saved : undefined);
             }
             catch (error) {
                 if (account === connection)
@@ -138,6 +146,8 @@ function preferencesChanged() {
     mode();
 }
 fields.oninput = event => {
+    if (event.target === input('totalCap'))
+        showRuleAllowance();
     if (event.target !== live && event.target !== byId('settingsFile'))
         preferencesChanged();
 };
@@ -147,6 +157,7 @@ provider.onchange = () => {
 };
 setupTransfer(() => view === 'rules' && !session ? connection : null, () => {
     staged = true;
+    showRuleAllowance();
     preferencesChanged();
     if (!connection?.cleanup)
         void providerChanged();
@@ -242,7 +253,7 @@ async function attach() {
             problem = `Could not load preferences: ${message(error)} Review the defaults before saving.`;
         }
         applySettings(saved, stored[key] === undefined ? stored.settings : undefined);
-        connection = { ...info, tabId: account.tabId, documentId: account.documentId, call: account.call };
+        connection = Object.assign(account, info);
         const onProfile = !!info.cleanup;
         byId('feedOptions').hidden = checks.hidden = onProfile;
         byId('cleanup').hidden = !onProfile;
@@ -354,6 +365,43 @@ pause.onclick = () => {
 };
 live.onchange = mode;
 reconnect.onclick = attach;
+recheck.onclick = async () => {
+    const account = connection;
+    if (!account?.held || !account.liveReady || checkingHold || session)
+        return;
+    checkingHold = recheck.disabled = true;
+    status('Checking this account for warnings…');
+    try {
+        await clearHold(account, attachment.signal);
+        if (account !== connection)
+            return;
+        preferencesChanged();
+        show('run');
+        status('ScrollOtter hold cleared. Live actions are still off.');
+        start.focus();
+    }
+    catch (error) {
+        if (account === connection)
+            status(message(error), true);
+    }
+    finally {
+        checkingHold = false;
+        mode();
+    }
+};
+chrome.storage.onChanged.addListener((changes, area) => {
+    if (!connection || (area !== 'local' && area !== 'session') || changes[holdKey(connection.owner)]?.newValue === undefined)
+        return;
+    connection.held = true;
+    live.checked = false;
+    if (session)
+        return;
+    mode();
+    if (view === 'results')
+        review.show();
+    if (groups)
+        displayGroup();
+});
 chrome.runtime.onMessage.addListener((message, sender) => {
     if (message !== 'scrollotter:leaving' || !sender.tab)
         return;
@@ -410,10 +458,10 @@ function displayGroup() {
     const action = group.value;
     const term = search.value.toLowerCase().trim().replace(/^@/, '');
     const list = groups[action].filter(({ author }) => author.includes(term));
-    const readOnly = action === 'mutual' || !connection?.liveReady;
+    const readOnly = action === 'mutual' || !connection?.liveReady || connection.held;
     byId('apply').hidden = byId('choosePeople').hidden = readOnly;
     byId('groupInfo').textContent = `${list.length} ${list.length === 1 ? 'account' : 'accounts'}` +
-        (readOnly ? '' : ` · ${groups.remaining[action]} actions left today`);
+        (readOnly ? '' : ` · ${groups.remaining[action]} left under both limits`);
     // Filtering deliberately clears selection so hidden rows can never be sent.
     people.replaceChildren(...list.map(({ author, reason }) => {
         const li = element('li', '');
@@ -460,12 +508,14 @@ form.onsubmit = event => {
 };
 async function begin(reviewed, selection) {
     const account = connection;
-    if (!account || session || (account.cleanup ? reviewed : selection))
+    if (!account || session || checkingHold || (account.cleanup ? reviewed : selection))
         return;
     const values = validate(true);
     if (!values)
         return;
     const options = { ...values, live: account.cleanup ? !!selection : reviewed || live.checked };
+    if (options.live && account.held)
+        return status(holdMessage, true);
     if (options.live && !account.liveReady)
         return status('Reload Instagram to verify the active account.', true);
     if (staged && options.live) {
@@ -497,7 +547,7 @@ async function begin(reviewed, selection) {
         progress.hidden = false;
     }
     form.hidden = false;
-    checks.hidden = fields.hidden = fields.disabled = start.hidden = reconnect.disabled = true;
+    checks.hidden = fields.hidden = fields.disabled = start.hidden = reconnect.disabled = recheck.disabled = true;
     byId('openProfile').hidden = byId('relationships').hidden = true;
     byId('mode').textContent = options.live ? 'Live' : account.cleanup ? 'Comparing' : 'Preview';
     byId('mode').classList.toggle('live', options.live);
@@ -517,12 +567,13 @@ async function begin(reviewed, selection) {
                     return status(result);
                 const rows = attempts(account.owner, await chrome.storage.local.get(null));
                 signal.throwIfAborted();
+                const left = remaining24h(rows, values.totalCap);
                 groups = { ...result, remaining: {
-                        follow: Math.max(0, values.followCap - usedToday(rows, 'follow')),
-                        unfollow: Math.max(0, values.unfollowCap - usedToday(rows, 'unfollow')),
+                        follow: Math.min(left, Math.max(0, values.followCap - usedToday(rows, 'follow'))),
+                        unfollow: Math.min(left, Math.max(0, values.unfollowCap - usedToday(rows, 'unfollow'))),
                     } };
                 displayGroup();
-                status(account.liveReady ? 'Comparison complete. Select accounts to change.' : 'Comparison complete. Results are read-only.');
+                status(account.liveReady && !account.held ? 'Comparison complete. Select accounts to change.' : 'Comparison complete. Results are read-only.');
             }
             else {
                 if (!staged)
@@ -535,7 +586,7 @@ async function begin(reviewed, selection) {
     }
     catch (error) {
         const stopped = signal.aborted;
-        if (!stopped && ((!account.cleanup && options.live) || (error instanceof Error && 'identityError' in error && error.identityError))) {
+        if (!stopped && ((!account.cleanup && options.live && !account.held) || (error instanceof Error && 'identityError' in error && error.identityError))) {
             disconnect();
         }
         status(stopped ? 'Stopped. Check Instagram for any open list, pending action or unsent draft.' : message(error), true);

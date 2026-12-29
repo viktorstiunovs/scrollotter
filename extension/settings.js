@@ -2,7 +2,7 @@ import { handles } from './rules.js';
 export const defaults = {
     provider: 'rules', interests: '', limit: 20, aiLimit: 5,
     like: true, save: false, follow: false, comment: false,
-    likeCap: 20, saveCap: 10, followCap: 5, commentCap: 5, unfollowCap: 5,
+    likeCap: 20, saveCap: 10, followCap: 5, commentCap: 5, unfollowCap: 5, totalCap: 20,
     gap: 10, extra: 0, from: '00:00', until: '00:00', weekdays: [0, 1, 2, 3, 4, 5, 6],
     skipLikes: 0, commentDays: 0, days: 0, unique: false,
     includeAuthors: '', excludeAuthors: '', includeWords: '', excludeWords: '', wholeWords: false, matchAll: false,
@@ -12,7 +12,7 @@ export const fileLimit = 65536;
 const time = /^([01]\d|2[0-3]):[0-5]\d$/;
 const ranges = {
     aiLimit: [0, 30], gap: [2, 3600], extra: [0, 3600], skipLikes: [0, 1_000_000_000], commentDays: [0, 365],
-    likeCap: [0, 100], saveCap: [0, 100], followCap: [0, 100], commentCap: [0, 100], unfollowCap: [0, 100],
+    likeCap: [0, 100], saveCap: [0, 100], followCap: [0, 100], commentCap: [0, 100], unfollowCap: [0, 100], totalCap: [0, 100],
 };
 function valid(name, value) {
     if (typeof value !== typeof defaults[name])
@@ -59,7 +59,7 @@ export function readSettings(value = {}) {
 }
 export function exportSettings(input) {
     const { provider: _provider, ...settings } = readSettings(input);
-    return JSON.stringify({ format: 'scrollotter', version: 1, settings }, null, 2);
+    return JSON.stringify({ format: 'scrollotter', version: 2, settings }, null, 2);
 }
 export function importSettings(text) {
     if (new TextEncoder().encode(text).length > fileLimit)
@@ -72,12 +72,12 @@ export function importSettings(text) {
         throw new Error('Select a valid settings JSON file.');
     }
     if (!file || typeof file !== 'object' || !('format' in file) || file.format !== 'scrollotter' ||
-        !('version' in file) || file.version !== 1 || !('settings' in file) || Object.keys(file).length !== 3 ||
+        !('version' in file) || (file.version !== 1 && file.version !== 2) || !('settings' in file) || Object.keys(file).length !== 3 ||
         !file.settings || typeof file.settings !== 'object' || Array.isArray(file.settings)) {
         throw new Error('Select a supported ScrollOtter settings file.');
     }
     const settings = file.settings;
-    const required = settingNames.filter(name => name !== 'provider');
+    const required = settingNames.filter(name => name !== 'provider' && (file.version !== 1 || name !== 'totalCap'));
     if (Object.keys(settings).length !== required.length || !required.every(name => Object.hasOwn(settings, name))) {
         throw new Error('The file has missing or unrecognized settings.');
     }

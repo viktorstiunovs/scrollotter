@@ -8,6 +8,40 @@ export function installViewer() {
             globalThis.scrollOtterViewer = () => ({ error: 'Instagram is leaving this page.', identityError: true, noClick: true });
             void chrome.runtime.sendMessage('scrollotter:leaving').catch(() => { });
         });
+    globalThis.scrollOtterNotice = (owner, expected, liveReady) => {
+        const heading = /^(?:action blocked|(?:help us )?confirm it['’]s you|you['’]re temporarily blocked)[.!…]?$/im;
+        const restriction = /\byour account (?:has been|is) (?:temporarily )?(?:blocked|restricted|suspended|compromised)\b/i;
+        const warning = /\bwe (?:restrict certain activity|limit how often|suspect automated behavio(?:u)?r on your account|suspended your account)\b/i;
+        const security = /\bwe(?:['’]ve| have)? detected (?:automated behavio(?:u)?r on your account|suspicious activity on your account|an unusual login attempt)\b/i;
+        const content = 'article, [role=article], [contenteditable=true], a, [role=link], button, [role=button]';
+        const item = 'li, [role=listitem]';
+        const regions = '[role=dialog], [role=alertdialog], dialog[open], [role=alert], [role=status], [aria-live=assertive], [aria-live=polite]';
+        const visible = (el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+        for (const region of document.querySelectorAll(regions)) {
+            if (!visible(region) || region.closest(content) || !/block|restrict|suspend|compromis|confirm|limit|automat|detect/i.test(region.innerText))
+                continue;
+            // Ignore user content and controls without throwing away a notice that links to Help.
+            const container = region.closest(item);
+            const parts = [];
+            const walker = document.createTreeWalker(region, NodeFilter.SHOW_TEXT);
+            for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                const el = node.parentElement;
+                const text = node.textContent?.trim();
+                if (el && text && !el.closest(content) && el.closest(item) === container && visible(el))
+                    parts.push(text);
+            }
+            const message = parts.join(' ').replace(/\s+/g, ' ');
+            if (parts.some(text => heading.test(text)) || heading.test(message) ||
+                restriction.test(message) || warning.test(message) || security.test(message)) {
+                return {
+                    error: 'Instagram displayed an account restriction or security warning. Resolve it on Instagram, then reconnect.',
+                    noClick: true,
+                    ...(liveReady && (!expected || expected === owner) ? { restrictedOwner: owner } : {}),
+                };
+            }
+        }
+        return null;
+    };
     // Both adapters need exact integers. Never turn a decimal or abbreviation into a total.
     globalThis.scrollOtterCount = (text) => {
         const digits = text.trim().replace(/[\u00a0\u202f]/g, ' ')

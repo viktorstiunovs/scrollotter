@@ -14,7 +14,11 @@ interface BrowserTab {
 interface ScriptTarget { tabId: number; documentIds?: string[] }
 interface NativePermission { permissions: ['nativeMessaging'] }
 declare const chrome: {
-  storage: { local: ExtensionStorage; session: ExtensionStorage };
+  storage: {
+    local: ExtensionStorage;
+    session: ExtensionStorage;
+    onChanged: { addListener(callback: (changes: Record<string, { newValue?: unknown }>, area: string) => void): void };
+  };
   sidePanel: { setPanelBehavior(behavior: { openPanelOnActionClick: boolean }): Promise<void> };
   runtime: {
     sendMessage(message: string): Promise<unknown>;

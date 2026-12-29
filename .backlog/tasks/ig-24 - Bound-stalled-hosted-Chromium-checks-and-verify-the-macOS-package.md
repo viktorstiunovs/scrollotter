@@ -6,7 +6,7 @@ assignee:
   - '@astra'
   - '@terra'
 created_date: '2026-12-29T17:23:39Z'
-updated_date: '2026-12-29T17:23:55Z'
+updated_date: '2026-12-29T17:41:54Z'
 labels: []
 dependencies: []
 priority: high
@@ -22,7 +22,7 @@ GitHub timed out on the Intel Mac after acquiring a runner and completing the re
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A stalled test reports the operation and calling line before the CI deadline. Reporting preserves earlier failures and only includes synthetic test context.
+- [x] #1 A stalled test reports the operation and calling line before the CI deadline. Reporting preserves earlier failures and only includes synthetic test context.
 - [ ] #2 Run packaged browser coverage on macOS, Windows and Linux with the existing live-action safeguards and intercepted fixtures. Verify the downloadable runtime.
 <!-- AC:END -->
 
@@ -38,4 +38,6 @@ GitHub timed out on the Intel Mac after acquiring a runner and completing the re
 
 <!-- SECTION:NOTES:BEGIN -->
 Run 52570406219 reached the global 15-minute timeout during the Intel Mac browser step. Validated the watchdog against a forced Chromium evaluate stall, normal progress, a stalled teardown following a deliberate failure, and a simulated launch stall. Terra reviewed the diagnostic; all three cases are covered.
+
+Diagnostic run 52574245726 reported that the settings download event succeeded, followed by no progress for 90 seconds while waiting for the saved file. On GitHub-hosted Intel Macs the intercepted suite now checks the actual download event, filename and corresponding Blob without relying on a native save. Verified with immediate URL revocation. Local Apple Silicon, Windows and Linux still read exported files from disk. Terra reviewed the change. The clean 2.0.4 package passed locally and reproduced byte-for-byte; hosted verification follows.
 <!-- SECTION:NOTES:END -->

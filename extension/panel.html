@@ -24,6 +24,11 @@
         <button id="openFeed" type="button">Open Instagram Home</button>
         <p>Start with local rules to preview matches. You don’t need an AI account or a desktop helper.</p>
       </section>
+      <section id="hold" hidden aria-labelledby="holdTitle">
+        <h2 id="holdTitle">Live actions on hold</h2>
+        <p>Resolve the warning on Instagram and wait for any restriction to end. Once the warning is gone, you can preview posts and compare lists without clearing this hold.</p>
+        <button id="recheck" type="button">I’ve resolved it. Recheck account</button>
+      </section>
       <details id="checks" hidden>
         <summary id="readiness">Feed details</summary>
         <p id="controls"></p>
@@ -125,8 +130,15 @@
             <p>Zero turns each rule off. With a like limit, hidden or rounded counts are skipped.</p>
             </details>
             <details id="daily">
-            <summary>Daily limits</summary>
-            <p>Attempts count even if unconfirmed. Resets at local midnight.</p>
+            <summary>Action limits</summary>
+            <div class="row">
+              <label for="totalCap">All actions per 24 hours</label>
+              <input type="number" id="totalCap" required min="0" max="100" value="20">
+            </div>
+            <p id="ruleAllowance" role="status"></p>
+            <p>Every attempt counts for 24 hours, including unconfirmed actions and profile changes. Zero blocks all live actions.</p>
+            <h2>Daily limits by action</h2>
+            <p>These reset at local midnight. Both limits apply.</p>
             <div class="caps">
               <label>Likes<input type="number" id="likeCap" required min="0" max="100" value="20"></label>
               <label>Comments<input type="number" id="commentCap" required min="0" max="100" value="5"></label>
@@ -232,7 +244,9 @@
         </div>
       </section>
       <section id="history" hidden>
-        <h2>Remaining today</h2>
+        <h2>Rolling 24-hour limit</h2>
+        <p id="allowance"></p>
+        <h2>Daily limits remaining</h2>
         <div class="caps" id="remaining"></div>
         <div class="row">
           <label for="filter">Activity</label>

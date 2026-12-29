@@ -39,6 +39,8 @@ export function profile(args: PageRequest): PageResult {
     return { ...fail('Open your own Instagram profile.'), identityError: true, waitingForProfile: true };
   }
   const liveReady = (viewer.username === owner && viewer.hasCookie) || sources.size > 0;
+  const notice = globalThis.scrollOtterNotice(owner, args.owner, liveReady);
+  if (notice) return notice;
   if (!liveReady && (command === 'click' || command === 'confirm' || command === 'prompt' || command === 'verify')) {
     return { ...fail('Cannot verify the active account for live actions. Reload your profile and reconnect.'), identityError: true };
   }

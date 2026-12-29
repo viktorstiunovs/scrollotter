@@ -1,4 +1,4 @@
-import { activityTypes, attempts, csv, usedToday } from './rules.js';
+import { activityTypes, attempts, csv, remaining24h, usedToday } from './rules.js';
 import type { Attempt, Connection, Settings } from './types.js';
 import { button, byId, download, element, input } from './ui.js';
 
@@ -46,15 +46,26 @@ export function clearHistoryView() {
   history = [];
   byId('log').replaceChildren();
   byId('remaining').replaceChildren();
+  byId('allowance').textContent = '';
+  byId('ruleAllowance').textContent = '';
   byId('summary').textContent = '';
   save.disabled = true;
   creator.value = filter.value = '';
   period.value = '0';
 }
 
-export function showHistory(account: Connection, stored: Record<string, unknown>, rules: Settings) {
+export function showRuleAllowance() {
+  const cap = input('totalCap');
+  byId('ruleAllowance').textContent = owner && cap.validity.valid
+    ? `${remaining24h(history, cap.valueAsNumber)} of ${cap.value} left at this limit.` : '';
+}
+
+export function showHistory(account: Connection, stored: Record<string, unknown>, rules?: Settings) {
   history = attempts(account.owner, stored);
   owner = account.owner;
+  if (!rules) return showRuleAllowance();
+  const left = remaining24h(history, rules.totalCap);
+  byId('allowance').textContent = `${left} of ${rules.totalCap} left across all actions, including profile changes.`;
   byId('remaining').replaceChildren(...activityTypes.map(action => {
     const line = element('span', `${action[0].toUpperCase()}${action.slice(1)}s`);
     const cap = rules[`${action}Cap`];

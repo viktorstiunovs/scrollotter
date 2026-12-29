@@ -2,7 +2,70 @@ import { feed } from './feed.js';
 import { profile } from './profile.js';
 import { installViewer } from './viewer.js';
 import { analyze, validDecision } from './providers.js';
-import { actions, attemptKey, attempts, blocked, excluded, interval, validComment, withinHours } from './rules.js';
+import { actions, attemptKey, attempts, blocked, excluded, interval, remaining24h, validComment, withinHours } from './rules.js';
+export const holdKey = (owner) => `hold:${owner}`;
+export const holdMessage = 'Live actions are on hold. Resolve the warning on Instagram, then recheck this account.';
+const unsavedHolds = new Map();
+async function readHold(owner) {
+    const key = holdKey(owner);
+    const [local, session] = await Promise.all([chrome.storage.local.get(key), chrome.storage.session.get(key)]);
+    const unsaved = unsavedHolds.get(owner);
+    if (local[key] !== undefined || session[key] !== undefined || unsaved !== undefined) {
+        return { saved: local[key], temporary: session[key], unsaved };
+    }
+}
+async function rememberHold(owner) {
+    const key = holdKey(owner);
+    const warning = crypto.randomUUID();
+    return navigator.locks.request(key, async () => {
+        try {
+            await chrome.storage.local.set({ [key]: warning });
+        }
+        catch {
+            // Local storage can be full. Keep other panels protected for this browser session.
+            try {
+                await chrome.storage.session.set({ [key]: warning });
+            }
+            catch {
+                unsavedHolds.set(owner, warning);
+            }
+            return 'Instagram showed a warning. Could not save a permanent hold. Check Chrome storage before closing this panel.';
+        }
+        unsavedHolds.delete(owner);
+    });
+}
+async function checkTab(tabId) {
+    const tabs = await chrome.tabs.query({ url: 'https://www.instagram.com/*' });
+    if (tabs.length !== 1 || tabs[0].id !== tabId || !tabs[0].active) {
+        throw new Error('Keep just one Instagram tab open. Reload the feed and reconnect.');
+    }
+    if (tabs[0].pendingUrl)
+        throw new Error('Instagram is loading a new page. Start a new session when it is ready.');
+}
+export async function clearHold(account, signal) {
+    const key = holdKey(account.owner);
+    const warning = await readHold(account.owner);
+    await checkTab(account.tabId);
+    signal.throwIfAborted();
+    const current = await account.call('account');
+    signal.throwIfAborted();
+    if (!current.liveReady || current.owner !== account.owner || current.cleanup !== account.cleanup) {
+        throw new Error('Cannot verify the active account. Reload Instagram and reconnect.');
+    }
+    // Another panel may have observed a new warning during the page check.
+    await navigator.locks.request(key, async () => {
+        const latest = await readHold(account.owner);
+        if (latest?.saved !== warning?.saved || latest?.temporary !== warning?.temporary ||
+            latest?.unsaved !== warning?.unsaved)
+            throw new Error(holdMessage);
+        signal.throwIfAborted();
+        await chrome.storage.local.remove(key);
+        if (latest?.temporary !== undefined)
+            await chrome.storage.session.remove(key);
+        unsavedHolds.delete(account.owner);
+        account.held = false;
+    });
+}
 export async function connect(signal = new AbortController().signal) {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     signal.throwIfAborted();
@@ -19,7 +82,11 @@ export async function connect(signal = new AbortController().signal) {
     target.documentIds = [installed.documentId];
     let viewer;
     let owner;
+    let connection;
     async function call(command, args) {
+        if (connection?.held && ['draft', 'click', 'prompt', 'confirm'].includes(command)) {
+            throw Object.assign(new Error(holdMessage), { noClick: true });
+        }
         const request = { ...args, command, viewer, owner: args?.owner ?? owner };
         for (let attempt = 0;; attempt++) {
             signal.throwIfAborted();
@@ -37,8 +104,16 @@ export async function connect(signal = new AbortController().signal) {
                 }
                 return result;
             }
+            const restricted = result.restrictedOwner;
+            if (restricted && (!owner || owner === restricted)) {
+                if (connection)
+                    connection.held = true;
+                const failure = await rememberHold(restricted);
+                if (failure)
+                    throw Object.assign(new Error(failure), { noClick: result.noClick === true });
+            }
             // Only retry missing evidence on initial load. Never retry a dispatch.
-            if (viewer || command !== 'account' || !result.waitingForProfile || attempt === 6) {
+            if (restricted || viewer || command !== 'account' || !result.waitingForProfile || attempt === 6) {
                 throw Object.assign(new Error(result.error), {
                     noClick: result.noClick === true, identityError: result.identityError === true,
                 });
@@ -47,7 +122,8 @@ export async function connect(signal = new AbortController().signal) {
         }
     }
     const account = await call('account');
-    return { ...account, call, tabId: tab.id, documentId: installed.documentId };
+    connection = { ...account, call, tabId: tab.id, documentId: installed.documentId, held: await readHold(account.owner) !== undefined };
+    return connection;
 }
 export function select(post, decision, options) {
     if (!validDecision(decision))
@@ -105,6 +181,8 @@ export function controls(connection, options, signal, status, paused) {
         const due = rows?.length ? rows[0].time + interval(options) : 0;
         while (true) {
             signal.throwIfAborted();
+            if (options.live && connection.held)
+                throw new Error(holdMessage);
             if (paused()) {
                 status('Paused. Resume to continue this session.');
                 await delay(200, signal);
@@ -119,15 +197,14 @@ export function controls(connection, options, signal, status, paused) {
         }
     }
     async function step(command, args, dispatch) {
-        if (options.live && command !== 'verify') {
+        if ((options.live || connection.cleanup) && command !== 'verify') {
             do {
                 await ready();
-                const tabs = await chrome.tabs.query({ url: 'https://www.instagram.com/*' });
-                if (tabs.length !== 1 || tabs[0].id !== connection.tabId || !tabs[0].active) {
-                    throw new Error('Keep just one Instagram tab open. Reload the feed and reconnect.');
+                await checkTab(connection.tabId);
+                if (options.live && (connection.held || await readHold(owner))) {
+                    connection.held = true;
+                    throw new Error(holdMessage);
                 }
-                if (tabs[0].pendingUrl)
-                    throw new Error('Instagram is loading a new page. Start a new session when it is ready.');
                 // Pause can arrive during an async storage write or tab lookup.
             } while (paused());
             checkTime();
@@ -137,6 +214,8 @@ export function controls(connection, options, signal, status, paused) {
         return call(command, { ...args, owner });
     }
     async function send(entry, args, rows) {
+        if (!remaining24h(rows, options.totalCap))
+            throw new Error('24-hour action limit reached.');
         // Reserve before dispatch. Only release a proven non-send.
         await chrome.storage.local.set({ [entry.key]: entry });
         let dispatched = false;
@@ -193,12 +272,15 @@ export async function run(connection, options, signal, report, status, paused = 
     const queue = options.queue;
     const limit = queue?.length ?? options.limit;
     const skip = (post, reason) => report(post, reason)('Skip', reason);
-    let history;
+    let history = options.live ? attempts(owner, await chrome.storage.local.get(null)) : undefined;
     let stalled = 0;
     let searches = 0;
     let calls = 0;
     while (seen.length < limit) {
         await ready();
+        if (options.live && history && !remaining24h(history, options.totalCap)) {
+            return `24-hour action limit reached. Checked ${seen.length} of ${limit} ${limit === 1 ? 'post' : 'posts'}. ${calls} AI ${calls === 1 ? 'request' : 'requests'}.`;
+        }
         const selected = queue?.[seen.length];
         status(`Looking for post ${seen.length + 1} of ${limit}…`);
         const current = selected ? await locate(selected.post, signal, args => step('locate', args)) : await step('next', { seen });
@@ -256,7 +338,9 @@ export async function run(connection, options, signal, report, status, paused = 
         const chosen = select(post, decision, options).filter(action => !selected || selected.actions.includes(action));
         const comment = decision.comment.trim();
         const reasons = chosen.map(action => blocked(owner, action, post, comment, options, rows));
-        const pending = chosen.filter((_, index) => !reasons[index]);
+        const eligible = chosen.filter((_, index) => !reasons[index]);
+        const pending = eligible.slice(0, remaining24h(rows, options.totalCap));
+        const limited = pending.length < eligible.length ? ' · 24-hour action limit reached' : '';
         const update = report(post, decision.reason, pending.includes('comment') ? comment : '', options.live ? [] : pending, decision);
         if (!pending.length) {
             const reason = reasons[0] || (decision.like ? 'No eligible actions on this post'
@@ -272,7 +356,7 @@ export async function run(connection, options, signal, report, status, paused = 
         });
         if (!options.live) {
             rows.unshift(...pending.map(record));
-            update(`Preview: ${pending.join(', ')}`);
+            update(`Preview: ${pending.join(', ')}${limited}`);
             continue;
         }
         const done = [];
@@ -298,7 +382,7 @@ export async function run(connection, options, signal, report, status, paused = 
             await send(record(action), args, rows);
             sent = true;
             done.push({ like: 'Liked', save: 'Saved', follow: 'Followed or requested', comment: 'Commented' }[action]);
-            update(done.join(', '));
+            update(done.join(', ') + limited);
         }
     }
     if (!seen.length)

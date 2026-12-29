@@ -17,10 +17,6 @@ export function feed(args) {
         document.visibilityState !== 'visible') {
         return error('Keep the Instagram home feed open in the active tab.');
     }
-    if (all(document, '[role="dialog"], [role="alertdialog"], dialog[open]').some(shown) ||
-        all(document, '[role="alert"], [role="status"], [aria-live="assertive"]').some((el) => shown(el) && /try again|restrict|blocked|failed|error|limit|slow down|couldn.t|suspicious/i.test(text(el)))) {
-        return error('Check the Instagram prompt or error before continuing.');
-    }
     const viewer = globalThis.scrollOtterViewer(args.viewer, command === 'account' ? args.owner : undefined);
     if ('error' in viewer)
         return viewer;
@@ -42,6 +38,13 @@ export function feed(args) {
         };
     if (command !== 'account' && args.owner !== owner)
         return identityError('Instagram account changed. Start a new session.');
+    const notice = globalThis.scrollOtterNotice(owner, args.owner, liveReady);
+    if (notice)
+        return notice;
+    if (all(document, '[role="dialog"], [role="alertdialog"], dialog[open]').some(shown) ||
+        all(document, '[role="alert"], [role="status"], [aria-live="assertive"]').some((el) => shown(el) && /try again|restrict|blocked|failed|error|limit|slow down|couldn.t|suspicious/i.test(text(el)))) {
+        return error('Check the Instagram prompt or error before continuing.');
+    }
     if (!liveReady && (command === 'click' || command === 'draft' || command === 'verify')) {
         return identityError('Cannot verify the active account for live actions. Reload Instagram Home and reconnect.');
     }

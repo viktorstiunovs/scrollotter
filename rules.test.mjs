@@ -1,11 +1,27 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { attempts, blocked, csv, excluded, interval, usedToday, withinHours } from './extension/rules.js';
+import { attempts, blocked, csv, excluded, interval, remaining24h, usedToday, withinHours } from './extension/rules.js';
 import { run } from './extension/session.js';
 import { restoreReview, saveReview } from './extension/review.js';
 
 const post = { author: 'alice', id: 'test', caption: 'Shooting #film', description: 'Studio light' };
-const rules = { includeAuthors: '@Alice, bob', excludeAuthors: '', includeWords: 'dark, LIGHT', excludeWords: '', likeCap: 1, commentCap: 3 };
+const rules = { includeAuthors: '@Alice, bob', excludeAuthors: '', includeWords: 'dark, LIGHT', excludeWords: '', likeCap: 1, commentCap: 3, totalCap: 20 };
+
+test('rolling allowance counts mixed and uncertain actions across midnight and its exact boundary', () => {
+  const now = new Date(2026, 8, 24, 0, 1).getTime();
+  const rows = [
+    { action: 'like', time: now - 120000, confirmed: true },
+    { action: 'save', time: now - 86400000 + 1, confirmed: false },
+    { action: 'follow', time: now + 1000 },
+    { action: 'unfollow', time: now - 86400000 },
+    { action: 'comment', time: now - 86400001 },
+  ];
+  assert.equal(remaining24h(rows, 5, now), 2);
+  assert.equal(remaining24h(rows, 2, now), 0);
+  assert.equal(remaining24h([], 0, now), 0);
+  assert.equal(usedToday(rows, 'like', new Date(now)), 0);
+  assert.equal(blocked('me', 'save', post, '', { ...rules, saveCap: 10, totalCap: 0 }, []), '24-hour action limit');
+});
 
 test('exclusions take precedence over creator and phrase matches', () => {
   assert.equal(excluded(post, rules), '');
@@ -109,7 +125,7 @@ test('reservation is released only for a proven non-send', async (t) => {
     let clicks = 0;
     globalThis.chrome = {
       tabs: { query: async () => [{ id: 1, active: true }] },
-      storage: { local: {
+      storage: { session: { get: async () => ({}) }, local: {
         get: async () => stored,
         set: async (entries) => {
           Object.assign(stored, entries);

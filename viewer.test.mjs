@@ -14,6 +14,7 @@ function fixture(t) {
     delete globalThis.scrollOtterViewer;
     delete globalThis.scrollOtterNavigation;
     delete globalThis.scrollOtterCount;
+    delete globalThis.scrollOtterNotice;
     delete globalThis.document;
   });
   return (scripts, cookie = '', expected, refreshingOwner) => {
@@ -21,6 +22,53 @@ function fixture(t) {
     return globalThis.scrollOtterViewer(expected, refreshingOwner);
   };
 }
+
+test('only visible explicit notice text can attach a verified matching owner', t => {
+  fixture(t);
+  globalThis.NodeFilter = { SHOW_TEXT: 4 };
+  t.after(() => { delete globalThis.NodeFilter; });
+  const node = (text, { hidden = false, excluded = false, item = null, children = [] } = {}) => ({
+    innerText: text, children,
+    checkVisibility: () => !hidden,
+    closest: selector => selector.startsWith('li,') ? item : excluded ? {} : null,
+  });
+  const check = (regions, expected = 'owner', ready = true) => {
+    globalThis.document = {
+      querySelectorAll: () => regions,
+      createTreeWalker: region => {
+        const parts = (region.children.length ? region.children : [region])
+          .map(el => ({ parentElement: el, textContent: el.innerText }));
+        return { nextNode: () => parts.shift() };
+      },
+    };
+    return globalThis.scrollOtterNotice('owner', expected, ready);
+  };
+  for (const text of ['Action Blocked', 'We restrict certain activity to protect our community',
+    'We limit how often you can do certain things', 'We suspect automated behavior on your account',
+    'Confirm it’s you', 'Try again later\nWe restrict certain\nactivity to protect our community.',
+    'We detected an unusual login attempt', 'Your account has been temporarily blocked.',
+    'Your account has been restricted. Learn more', 'We’ve detected automated behavior on your account']) {
+    const result = check([node(text)]);
+    assert.equal(result.restrictedOwner, 'owner');
+    assert.equal(result.noClick, true);
+    assert.ok(!result.error.includes(text));
+  }
+  assert.equal(check([node('Action Blocked')], 'other').restrictedOwner, undefined);
+  assert.equal(check([node('Action Blocked')], 'owner', false).restrictedOwner, undefined);
+  assert.equal(globalThis.scrollOtterNotice('owner', undefined, true).restrictedOwner, 'owner');
+  const linked = node('We restrict certain activity. Help', {
+    children: [node('We restrict'), node('certain activity.'), node('Help', { excluded: true })],
+  });
+  assert.equal(check([linked]).restrictedOwner, 'owner');
+  assert.equal(check([node('Action Blocked', { item: {} })]).restrictedOwner, 'owner');
+  for (const region of [node('Action Blocked', { hidden: true }), node('Action Blocked', { excluded: true }),
+    node('Action Blocked', { children: [node('Action Blocked', { item: {} })] }),
+    node('Action Blocked', { children: [node('Action Blocked', { excluded: true })] }),
+    node('Action Blocked', { children: [node('Action Blocked', { hidden: true })] }),
+    node('Something went wrong'), node('action blocked fan account')]) {
+    assert.equal(check([region]), null);
+  }
+});
 
 test('feed and profile counts accept exact grouped integers and reject rounded or mixed labels', t => {
   fixture(t);

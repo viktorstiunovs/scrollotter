@@ -97,12 +97,17 @@ export function usedToday(rows, action, now = new Date()) {
     return rows.filter(entry => entry.action === action &&
         new Date(entry.time).toDateString() === now.toDateString()).length;
 }
+export function remaining24h(rows, totalCap, now = Date.now()) {
+    return Math.max(0, totalCap - rows.filter(entry => entry.time > now - 86400000).length);
+}
 export function blocked(owner, action, post, comment, rules, rows) {
     const key = attemptKey(owner, action, post);
     if (rows.some(row => row.key === key))
         return 'Previously attempted';
     if (usedToday(rows, action) >= rules[`${action}Cap`])
         return `Daily ${action} limit`;
+    if (remaining24h(rows, rules.totalCap) === 0)
+        return '24-hour action limit';
     if (action === 'comment') {
         if (rules.commentDays && rows.some(row => row.action === 'comment' && row.author === post.author &&
             row.time > Date.now() - rules.commentDays * 86400000))

@@ -6,6 +6,7 @@ export type Settings = Record<FeedAction, boolean> & Record<`${Action}Cap`, numb
   interests: string;
   limit: number;
   aiLimit: number;
+  totalCap: number;
   gap: number;
   extra: number;
   from: string;
@@ -95,7 +96,13 @@ export type AccountInfo = (FeedInfo | ProfileInfo) & { viewer: Viewer; liveReady
 export type FeedTarget = { post: Post; action: FeedAction; comment: string; skipLikes: number; expires?: number };
 export type ProfileTarget = Counts & { author: string; action: Relationship; kind: ListKind; expires: number };
 export type Target = FeedTarget | ProfileTarget;
-export type PageError = { error: string; noClick?: boolean; identityError?: boolean; waitingForProfile?: boolean };
+export type PageError = {
+  error: string;
+  noClick?: boolean;
+  identityError?: boolean;
+  waitingForProfile?: boolean;
+  restrictedOwner?: string;
+};
 type Located = { post: Post; stale?: false } | { post?: never; stale: true } | { post?: never; stale?: false; waiting: true; moved: boolean };
 export interface Commands {
   account: [undefined, AccountInfo];
@@ -121,4 +128,4 @@ export interface Call {
   (command: 'account'): Promise<AccountInfo>;
   <K extends Step>(command: K, args: Commands[K][0] & { owner: string }): Promise<Commands[K][1]>;
 }
-export type Connection = AccountInfo & { tabId: number; documentId: string; call: Call };
+export type Connection = AccountInfo & { tabId: number; documentId: string; call: Call; held: boolean };

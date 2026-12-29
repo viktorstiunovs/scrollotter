@@ -48,10 +48,11 @@ export function reviewPanel(current: () => Connection | null, busy: () => boolea
     const checked = [...activity.querySelectorAll<HTMLInputElement>('input:checked:enabled')];
     const count = checked.length;
     const account = current();
-    if (account && !account.cleanup && !account.liveReady) {
+    if (account && !account.cleanup && (account.held || !account.liveReady)) {
       selected.disabled = true;
       selected.textContent = 'Preview only';
-      byId('selectionDetail').textContent = 'Reload Instagram Home to verify the active account.';
+      byId('selectionDetail').textContent = account.held ? 'Live actions are on hold for this account.'
+        : 'Reload Instagram Home to verify the active account.';
       return;
     }
     selected.textContent = `Run ${count} selected ${count === 1 ? 'action' : 'actions'} live`;

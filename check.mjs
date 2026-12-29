@@ -59,6 +59,8 @@ const fixture = `
 
 const directory = resolve(process.argv[2] ?? join(import.meta.dirname, 'extension'));
 const profile = await mkdtemp(join(tmpdir(), 'scrollotter-test-'));
+// Hosted Intel Macs can emit the download event but never finish the native save.
+const readBlob = process.env.RUNNER_ENVIRONMENT === 'github-hosted' && process.platform === 'darwin' && process.arch === 'x64';
 // evaluate() and teardown can stall without a Playwright timeout. Log only the API name.
 function progress(step) {
   clearTimeout(watchdog);
@@ -67,7 +69,7 @@ function progress(step) {
 }
 if (process.env.GITHUB_ACTIONS === 'true') progress('launch Chromium');
 const context = await chromium.launchPersistentContext(profile, {
-  channel: 'chromium', headless: true, serviceWorkers: 'allow',
+  channel: 'chromium', headless: true, serviceWorkers: 'allow', acceptDownloads: !readBlob,
   logger: {
     isEnabled: name => process.env.GITHUB_ACTIONS === 'true' && name === 'api',
     log: (_, __, step) => progress(step),
@@ -116,6 +118,25 @@ try {
   await panel.goto('chrome-extension://ljdhomolocjlndcipmacggficdfcneeo/panel.html');
   await feed.bringToFront();
   const click = (id) => panel.locator(`#${id}`).evaluate((el) => el.click());
+  const download = async (id, name) => {
+    if (readBlob) await panel.evaluate(() => {
+      // Retain the actual Blob even if its URL is revoked before the event reaches Node.
+      const create = URL.createObjectURL;
+      URL.createObjectURL = blob => {
+        URL.createObjectURL = create;
+        const url = create.call(URL, blob);
+        window.downloaded = { url, blob };
+        return url;
+      };
+    });
+    const [file] = await Promise.all([panel.waitForEvent('download'), click(id)]);
+    assert.equal(file.suggestedFilename(), name);
+    if (readBlob) {
+      assert.equal(await panel.evaluate(() => window.downloaded.url), file.url());
+      return panel.evaluate(() => window.downloaded.blob.text());
+    }
+    return readFile(await file.path(), 'utf8');
+  };
   const screenshot = async (name) => {
     assert.ok(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${name} overflows the panel`);
     if (process.env.SCREENSHOTS) await panel.screenshot({
@@ -141,6 +162,7 @@ try {
   await panel.locator('#start:enabled').waitFor({ timeout: 4000 });
   assert.equal(await panel.locator('#account').innerText(), '@owner');
   assert.equal(await panel.inputValue('#limit'), '20');
+  assert.equal(await panel.inputValue('#totalCap'), '20');
   assert.match(await panel.locator('#readiness').innerText(), /1 of 1/);
   assert.equal(await panel.inputValue('#provider'), 'rules');
   assert.ok(await panel.isHidden('#budget'));
@@ -329,12 +351,10 @@ try {
   await click('legacy');
   assert.equal(await panel.inputValue('#provider'), 'rules');
   assert.equal(await panel.inputValue('#interests'), 'Legacy lighting');
-  const settingsDownload = panel.waitForEvent('download');
-  await click('exportSettings');
-  const exported = await settingsDownload;
-  assert.equal(exported.suggestedFilename(), 'scrollotter-settings.json');
-  const settingsText = await readFile(await exported.path(), 'utf8');
+  const settingsText = await download('exportSettings', 'scrollotter-settings.json');
   assert.doesNotMatch(settingsText, /second|history_only|"provider"/);
+  assert.equal(JSON.parse(settingsText).version, 2);
+  assert.equal(JSON.parse(settingsText).settings.totalCap, 20);
   await click('resetSettings');
   assert.equal(await panel.inputValue('#interests'), '');
   await panel.locator('#settingsFile').setInputFiles({
@@ -769,6 +789,7 @@ try {
     const read = chrome.storage.session.get.bind(chrome.storage.session);
     chrome.storage.session.get = async (...args) => {
       const snapshot = await read(...args);
+      if (args[0] !== null) return snapshot;
       await new Promise((resolve) => { window.completeRead = resolve; });
       return snapshot;
     };
@@ -828,11 +849,7 @@ try {
   await panel.selectOption('#period', '1');
   assert.equal(await panel.locator('#log li').count(), 1);
   if (process.env.SCREENSHOTS) await panel.screenshot({ path: join(process.env.SCREENSHOTS, 'history.png'), fullPage: true });
-  const downloaded = panel.waitForEvent('download');
-  await click('export');
-  const file = await downloaded;
-  assert.equal(file.suggestedFilename(), 'owner-activity.csv');
-  assert.match(await readFile(await file.path(), 'utf8'), /How far was that window/);
+  assert.match(await download('export', 'owner-activity.csv'), /How far was that window/);
   await reset();
   await feed.locator('time').evaluate((time) => { time.parentNode.href = '/p/another/'; });
   await view('rules');
@@ -1382,10 +1399,140 @@ try {
   assert.match(await finish('apply'), /Cannot verify the unfollow prompt/);
   assert.deepEqual(await actions(), ['follow:fan', 'unfollow:outgoing']);
   assert.deepEqual(await panel.evaluate(() => window.calls), ['codex']);
+  // An account warning outranks an open relationship dialog. Never dismiss either one.
+  await feed.evaluate(() => document.body.insertAdjacentHTML('beforeend',
+    '<div role="alertdialog">We suspect automated behavior on your account.<button>OK</button></div>'));
+  await assert.rejects(accountCheck(), /account restriction or security warning/);
+  assert.deepEqual(await actions(), ['follow:fan', 'unfollow:outgoing']);
+  assert.equal(await feed.locator('[role=alertdialog]').count(), 1);
+  await reset();
+  await panel.locator('#hold').waitFor();
+  assert.match(await finish(), /Comparison complete.*read-only/);
+  assert.equal(await panel.locator('#people input').count(), 0);
+  assert.ok(await panel.isHidden('#apply'));
+  await click('recheck');
+  await panel.locator('#hold').waitFor({ state: 'hidden' });
+  assert.deepEqual(await actions(), []);
+  await view('rules');
+  await panel.locator('#daily summary').click();
+  await panel.fill('#totalCap', '3');
+  assert.match(await panel.innerText('#ruleAllowance'), /0 of 3 left/);
+  await click('saveRules');
+  await panel.locator('#cleanup').waitFor();
+  assert.match(await finish(), /Comparison complete/);
+  assert.match(await panel.innerText('#groupInfo'), /0 left/);
+  await click('chooseAll');
+  assert.ok(await panel.isDisabled('#apply'));
+  await view('rules');
+  await panel.fill('#totalCap', '20');
+  await click('saveRules');
+  await panel.locator('#cleanup').waitFor();
   await click('openProfile');
   await feed.waitForURL('https://www.instagram.com/');
   await panel.locator('#feedOptions').waitFor();
   assert.equal(await panel.locator('#account').innerText(), '@owner');
+  const switchOwner = async name => {
+    await feed.locator('nav a').evaluate((link, name) => { link.href = `/${name}/`; }, name);
+    await click('connect');
+    await panel.getByText(`@${name}`, { exact: true }).waitFor();
+  };
+  await switchOwner('guard');
+  await feed.evaluate(() => {
+    document.body.insertAdjacentHTML('beforeend', '<div role="alert" hidden>Action Blocked</div>');
+    document.querySelector('article').insertAdjacentHTML('beforeend',
+      '<p aria-live="polite">We restrict certain activity to protect our community.</p>');
+    document.body.insertAdjacentHTML('beforeend', '<ul aria-live="polite"><li>Action Blocked</li></ul>');
+    document.querySelector('article [role=button]').addEventListener('click', () => {
+      document.body.insertAdjacentHTML('beforeend', `<ul id="warning"><li><div aria-live="polite"><h2>Try again later</h2>
+        <p>We restrict <span>certain activity</span> to protect our community.</p><a href="/accounts/help/">Help</a><button>OK</button></div></li></ul>`);
+    });
+  });
+  await panel.fill('#includeWords', 'window');
+  await panel.selectOption('#limit', '1');
+  await click('save');
+  await view('rules');
+  await panel.locator('#daily summary').click();
+  await panel.fill('#totalCap', '1');
+  assert.match(await panel.innerText('#ruleAllowance'), /1 of 1 left/);
+  await screenshot('action-limits');
+  await view('run');
+  assert.match(await finish(), /Preview complete/);
+  assert.deepEqual(await panel.locator('#activity input').evaluateAll(boxes => boxes.map(box => box.value)), ['like']);
+  assert.match(await panel.innerText('#activity'), /24-hour action limit/);
+  // Show in feed must also report a hold, even outside a running session.
+  await feed.evaluate(() => document.body.insertAdjacentHTML('beforeend',
+    '<div id="security" role="status">Your account has been restricted.</div>'));
+  await panel.locator('.inspect').click();
+  await panel.locator('#hold').waitFor();
+  assert.ok(await panel.isDisabled('#selected'));
+  assert.deepEqual(await actions(), []);
+  await feed.locator('#security').evaluate(el => el.remove());
+  await click('recheck');
+  await panel.locator('#hold').waitFor({ state: 'hidden' });
+  await view('results');
+  assert.ok(await panel.isEnabled('#selected'));
+  assert.match(await finish('selected'), /account restriction or security warning/);
+  assert.deepEqual(await actions(), ['Like']);
+  assert.ok(await panel.isDisabled('#live'));
+  assert.ok(await panel.isVisible('#hold'));
+  const hold = () => panel.evaluate(async () => (await chrome.storage.local.get('hold:guard'))['hold:guard']);
+  const firstWarning = await hold();
+  assert.equal(typeof firstWarning, 'string');
+  await click('recheck');
+  await panel.locator('#recheck:enabled').waitFor();
+  assert.ok(await hold());
+  assert.notEqual(await hold(), firstWarning);
+  assert.ok(await feed.isVisible('#warning'));
+  await view('history');
+  await panel.getByText('1 attempt · 0 observed on screen').waitFor();
+  assert.match(await panel.innerText('#allowance'), /0 of 1 left/);
+  await feed.locator('#warning').evaluate(el => el.remove());
+  await switchOwner('owner');
+  assert.ok(await panel.isHidden('#hold'));
+  assert.ok(await panel.isEnabled('#live'));
+  await switchOwner('guard');
+  assert.ok(await panel.isVisible('#hold'));
+  await view('rules');
+  await click('resetSettings');
+  await click('saveRules');
+  await panel.locator('#run').waitFor();
+  assert.ok(await hold());
+  await panel.fill('#includeWords', 'window');
+  await panel.selectOption('#limit', '1');
+  await click('save');
+  await panel.setViewportSize({ width: 320, height: 640 });
+  await screenshot('account-hold');
+  assert.match(await finish(), /Preview complete/);
+  assert.ok(await panel.isDisabled('#selected'));
+  await click('recheck');
+  await panel.locator('#hold').waitFor({ state: 'hidden' });
+  assert.equal(await hold(), undefined);
+  assert.ok(await panel.isEnabled('#live'));
+  assert.equal(await panel.isChecked('#live'), false);
+  assert.deepEqual(await actions(), ['Like']);
+  await view('rules');
+  await panel.locator('#daily summary').click();
+  await panel.fill('#totalCap', '0');
+  await view('run');
+  await click('live');
+  assert.match(await finish(), /24-hour action limit reached.*Checked 0 of 1 post\..*0 AI requests/);
+  assert.deepEqual(await actions(), ['Like']);
+  // Another panel holding the session lock must block a second reservation.
+  await panel.evaluate(() => new Promise(ready => {
+    void navigator.locks.request('feed-session', () => new Promise(release => {
+      window.releaseSession = release;
+      ready();
+    }));
+  }));
+  try {
+    await click('live');
+    assert.match(await finish(), /Another window is running/);
+    assert.deepEqual(await actions(), ['Like']);
+  } finally {
+    await panel.evaluate(() => window.releaseSession());
+  }
+  await reset();
+  await panel.getByText('@owner', { exact: true }).waitFor();
   const other = await context.newPage();
   await other.goto('https://www.instagram.com/');
   await feed.bringToFront();

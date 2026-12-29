@@ -32,6 +32,8 @@ main { max-width: 520px; padding: 0 16px 24px; margin: auto; }
 #connect { flex: none; white-space: nowrap; }
 #setup { margin: 20px 0; }
 #setup p:last-child { margin-top: 16px; }
+#hold { margin: 14px 0; padding-left: 12px; border-left: 3px solid var(--action); }
+#hold p { margin-bottom: 10px; font-size: 13px; }
 #checks { padding: 10px 0; font-size: 13px; }
 summary { font-weight: 600; cursor: pointer; color: var(--muted); }
 #checks p { margin-top: 8px; }

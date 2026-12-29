@@ -7,7 +7,7 @@ import type {
 export async function cleanup(account: Connection & ProfileInfo, options: Settings, signal: AbortSignal,
   status: Status, paused: () => boolean, selection?: CleanupSelection): Promise<Groups | string> {
   const { owner } = account;
-  const { ready, step, send, wait } = controls(account, { ...options, live: true }, signal, status, paused);
+  const { ready, step, send, wait } = controls(account, { ...options, live: !!selection }, signal, status, paused);
   if (!selection) {
     // The viewer often arrives before the profile statistics. Re-read on each
     // comparison, but never silently replace the baseline of a live selection.
@@ -100,9 +100,9 @@ export async function cleanup(account: Connection & ProfileInfo, options: Settin
   const changed = 'Relationships changed. Close the list and scan again.';
   let done = 0;
   for (const author of names) {
-    await ready(rows);
     const skip = reason(action, author);
     if (skip) return `${done} completed. ${skip}. Compare again for updated totals.`;
+    await ready(rows);
     if (done) {
       const current = await account.call('account');
       if (!current.cleanup || current.owner !== owner || !current.counts) throw new Error('Account or profile totals changed. Compare again.');
