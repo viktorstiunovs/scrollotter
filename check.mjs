@@ -6,6 +6,15 @@ import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { run, select } from './extension/session.js';
 
+// GitHub hides the runner log from signed-out readers. Keep the failing check visible.
+if (process.env.GITHUB_ACTIONS === 'true') {
+  process.on('uncaughtExceptionMonitor', error => {
+    const line = error.stack?.match(/check\.mjs:(\d+):/)?.[1] ?? 1;
+    const message = String(error).slice(0, 1200).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+    console.error(`::error file=check.mjs,line=${line}::${message}`);
+  });
+}
+
 const decision = { like: true, follow: true, comment: 'How did you diffuse the window light?', reason: 'Practical lighting.' };
 const post = { like: true, follow: true, comment: true, caption: 'Window light' };
 assert.deepEqual(select(post, { ...decision, like: false }, post), []);
