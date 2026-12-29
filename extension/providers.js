@@ -116,7 +116,7 @@ export async function analyze(post, interests, signal, provider, beforeRequest) 
         const api = promptAPI();
         if (!api)
             throw new Error('Chrome AI is unavailable on this device.');
-        await beforeRequest?.();
+        await beforeRequest?.('setup');
         const session = await bounded(signal, 30000, async (deadline) => {
             const model = await api.create({ ...language, signal: deadline, initialPrompts: [{ role: 'system', content: instructions }] });
             if (deadline.aborted)
@@ -125,7 +125,7 @@ export async function analyze(post, interests, signal, provider, beforeRequest) 
             return model;
         });
         try {
-            await beforeRequest?.();
+            await beforeRequest?.('decision');
             const reply = await bounded(signal, 30000, deadline => session.prompt(JSON.stringify(input), { signal: deadline, responseConstraint: schema }));
             let value;
             try {
@@ -142,7 +142,7 @@ export async function analyze(post, interests, signal, provider, beforeRequest) 
     }
     if (!await desktopAllowed(provider, signal))
         throw new Error(needsAccess);
-    await beforeRequest?.();
+    await beforeRequest?.('decision');
     return bounded(signal, provider === 'apple' ? 30000 : 70000, async (deadline) => {
         const result = await native(provider, deadline, input);
         if (provider === 'apple')

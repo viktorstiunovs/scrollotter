@@ -30,6 +30,14 @@ export async function cleanup(account: Connection & ProfileInfo, options: Settin
   const protectedNames = new Set(handles(options.excludeAuthors));
   const reason = (type: Relationship, author: string) => protectedNames.has(author) ? 'Excluded creator'
     : blocked(owner, type, { author }, '', options, rows);
+  async function close(kind: ListKind) {
+    await step('close', { kind });
+    let checks = 0;
+    while (!(await step('closed', { kind })).closed) {
+      if (++checks === 30) throw new Error(`The ${kind} list did not close. Close it manually and compare again.`);
+      await wait(200);
+    }
+  }
   async function scan(kind: ListKind, keepOpen = false) {
     await ready();
     const expected = baseline[kind];
@@ -53,10 +61,7 @@ export async function cleanup(account: Connection & ProfileInfo, options: Settin
         if (names.length === expected) {
           const unique = new Set(names);
           if (unique.size !== expected) break;
-          if (!keepOpen) {
-            await step('close', { kind });
-            await wait(350);
-          }
+          if (!keepOpen) await close(kind);
           return { names: unique, checkedAt };
         }
       }
@@ -117,9 +122,8 @@ export async function cleanup(account: Connection & ProfileInfo, options: Settin
     status(`${action === 'follow' ? 'Following' : 'Unfollowing'} @${author} · ${done + 1} of ${names.length}`);
     const entry = { action, author, time: Date.now(), key: attemptKey(owner, action, { author }) };
     await send(entry, { author, action, kind, ...baseline, expires }, rows);
-    await step('close', { kind });
+    await close(kind);
     done++;
-    if (done < names.length) await wait(350);
   }
   return `Completed ${done} ${action === 'follow' ? 'follow-back' : 'unfollow'} ${done === 1 ? 'action' : 'actions'}. Compare again for updated totals.`;
 }

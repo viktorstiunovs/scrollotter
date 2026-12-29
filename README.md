@@ -17,7 +17,7 @@ The extension uses your existing Instagram session. It runs on desktop Chrome 12
 
 ## Install
 
-1. [Download the repository](https://github.com/viktorstiunovs/scrollotter/archive/refs/heads/main.zip) and extract it to a permanent folder. The ready-to-load extension is in `extension/`. For a smaller download, open a successful [GitHub Actions run](https://github.com/viktorstiunovs/scrollotter/actions/workflows/check.yml) and download the `scrollotter-chrome` artifact while signed in. Extract the artifact and the `scrollotter-2.0.2.zip` inside it. Use the folder containing `manifest.json`.
+1. [Download the repository](https://github.com/viktorstiunovs/scrollotter/archive/refs/heads/main.zip) and extract it to a permanent folder. The ready-to-load extension is in `extension/`. For a smaller download, open a successful [GitHub Actions run](https://github.com/viktorstiunovs/scrollotter/actions/workflows/check.yml) and download the `scrollotter-chrome` artifact while signed in. Extract the artifact and the `scrollotter-2.0.3.zip` inside it. Use the folder containing `manifest.json`.
 2. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select that folder. Pin **ScrollOtter** in Chrome’s Extensions menu.
 3. Open [Instagram Home](https://www.instagram.com/) and sign in. Click the otter icon and check the `@handle` shown in the panel. Expand the readable-post count to see where the handle came from and which controls are available.
 
@@ -31,15 +31,17 @@ Account detection works independently of the sidebar and Instagram’s display l
 
 1. In **Session**, leave **Rules only** selected. Enter a phrase such as `window light` or a hashtag such as `#shortfilm`. Or enter one or more creators. Use commas or new lines to separate entries. If you enter both lists, a post must match both.
 2. Leave **Like** selected, choose three posts and leave **Run live on Instagram** off. Select **Preview feed**. This scrolls the feed and simulates your limits. It sends no likes, saves, follows or comments.
-3. Open **Review**. Expand a caption or click **Show in feed** to see a post in context. Clear **Matches only** to inspect skipped posts and their reasons. **Discard** removes the saved review.
+3. Open **Review**. Expand a caption or click **Show in feed** to see a post in context. Expand the skipped-post count to see the main reason each post was skipped, grouped by frequency. Clear **Matches only** to inspect each post. **Discard** removes the saved review.
+
+Instagram can unload earlier posts as you scroll. **Show in feed** and reviewed actions can scroll back to the position recorded during the latest pass and wait briefly for the post to return. ScrollOtter checks the post link, creator, caption, image description and publication time again. It skips changed, missing or duplicate posts. Scroll positions stay in the current page; refreshing clears them.
 
 ### Choose what to run
 
 - **Run selected actions live** immediately sends the actions checked in Review, even when automatic live mode is off. Check the totals and edit any comments first. ScrollOtter rechecks the post, available controls, filters and budgets, and reuses the decision without calling AI again.
 - **Start live session** runs a new automatic pass from your current feed position. Enable it explicitly in Session each time. Changes to settings clear live mode. Keep a single Instagram tab open and active throughout a live session.
-- **Pause** holds the next step. **Stop session** interrupts waits and prevents further dispatch. A click or provider request already sent can still complete. Check Instagram directly for a pending action, dialog or unsent draft before continuing.
+- **Pause** holds the next step. **Stop session** interrupts waits and prevents further dispatch. Both controls stay visible as you scroll through results. A click or provider request already sent can still complete. Check Instagram directly for a pending action, dialog or unsent draft before continuing.
 
-Suggestions, choices and edits can be restored in the same Chrome tab and Instagram account for 30 minutes from the first suggestion. A new preview replaces the review as matches arrive. A completed live run clears the old review. Closing the panel stops the run; reopening it never resumes live actions.
+Suggestions, choices and edits can be restored in the same Chrome tab and Instagram account for 30 minutes from the first suggestion. Skip counts and skipped posts stay in the open panel. When every post is skipped, the results expire 30 minutes after the pass ends. A new preview replaces the review as matches arrive. A completed live run clears the old review. Closing the panel stops the run; reopening it never resumes live actions.
 
 ## Rules and limits
 
@@ -51,7 +53,7 @@ Regular settings are saved for the verified handle when you start a feed session
 - **Daily limits:** Attempts count even if the outcome is uncertain. Zero disables the action. The counters reset at local midnight. Comment cooldowns use rolling 24-hour days per creator.
 - **Pacing:** The minimum gap applies between live actions across sessions. Extra wait varies the gap up to the displayed maximum. Verification and pauses can take longer.
 - **Working days and hours:** Local time, including the start and excluding the end. Equal times allow the whole day. Monday 22:00–06:00 includes early Tuesday. These controls never schedule an automatic run.
-- **Maximum AI requests:** Caps post decisions per preview or automatic live pass. Zero prevents model calls for that pass. ScrollOtter checks filters, eligible controls, attempts and limits before requesting a decision. Rules, reviewed actions and cleanup use zero model requests.
+- **Maximum AI requests:** Session shows the smaller of this limit and **Posts to check**. For example, with 20 posts and a budget of five, only the first five eligible posts with text reach the model. The scan still checks the rest and reports how many hit the budget. Zero prevents model calls for that pass. ScrollOtter checks filters, eligible controls, attempts and limits before requesting a decision. Rules, reviewed actions and cleanup use zero model requests.
 - **Transfer or reset settings:** Export a private JSON file with filters, AI instructions, action choices and limits. It excludes the account binding, provider, activity, reviews and live consent. Imports accept complete ScrollOtter version 1 settings files up to 64 KiB. Imports, resets and legacy preferences are staged in Rules only. You can preview them, **Save settings** to keep them or **Reconnect** to undo. Save explicitly before using them live.
 
 ## Optional AI
@@ -71,7 +73,7 @@ Rules only supports Like and Save. AI also offers optional Follow and Comment. C
 1. With one Instagram tab open, choose **Open my profile for cleanup** or go to your own profile. Check the handle at the top of the panel. A signed-in viewer record or explicit account navigation can identify you even if **Edit profile** is missing.
 2. Select **Compare followers and following**. ScrollOtter checks both totals again, waits for late profile details, and opens and scrolls the lists. Comparison makes no relationship changes. If a count is missing or rounded, wait for the full number to load and select **Compare** again. The panel names the control or total it could not verify.
 3. Review **Not following you back**, **Followers you don’t follow** or **Mutual follows**. Select individual accounts or choose **Select up to limit**. Filtering clears the selection. Creators listed in **Skip these creators** are protected.
-4. The live button runs only the selected follow-backs or unfollows. Both lists are rechecked for each target after pacing. An unfollow requires a confirmation dialog naming the target. ScrollOtter stops if the lists disagree, either list is incomplete, or 30 seconds have passed since checking the list the person was absent from. Close any remaining dialog and compare again before starting over.
+4. The live button runs only the selected follow-backs or unfollows. Both lists are rechecked for each target after pacing. ScrollOtter waits for each list to close and for an unfollow prompt naming the target. It checks delayed dialogs without repeating a click. ScrollOtter stops if the lists disagree, either list is incomplete, or 30 seconds have passed since checking the list the person was absent from. Close any remaining dialog and compare again before starting over.
 
 Follow-backs share the feed’s daily follow limit. Unfollows have a separate limit. Both respect your working hours, pacing and attempt history. The comparison is a snapshot. Each open list must have your profile’s list URL or an explicit link from its control to the dialog. If Instagram hides accounts, unloads earlier rows or leaves the list’s owner unclear, ScrollOtter stops without classifying missing people.
 

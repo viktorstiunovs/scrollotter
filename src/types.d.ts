@@ -61,7 +61,7 @@ export interface Selection {
 export type Options = Settings & { live: boolean; queue?: Selection[]; expires?: number };
 export type Status = (message: string) => void;
 export type Report = (post: Post, reason: string, comment?: string, suggestions?: FeedAction[],
-  decision?: Decision) => Status;
+  decision?: Decision) => (outcome: string, skipped?: string) => void;
 
 export type ListKind = 'followers' | 'following';
 export type Counts = Record<ListKind, number>;
@@ -100,13 +100,15 @@ type Located = { post: Post; stale?: false } | { post?: never; stale: true } | {
 export interface Commands {
   account: [undefined, AccountInfo];
   next: [{ seen: string[] }, Located];
-  locate: [{ post: Post }, Located];
+  locate: [{ post: Post; checking?: boolean }, Located];
   open: [{ kind: ListKind }, { count: number }];
   read: [{ kind: ListKind }, { moved?: boolean } & ({ names: string[]; counts: Counts } | { waiting: true; names?: never; counts?: never })];
   close: [{ kind: ListKind }, { closed: true }];
+  closed: [{ kind: ListKind }, { closed: boolean }];
   draft: [FeedTarget, { ready: true }];
   click: [Target, { clicked: true }];
   confirm: [ProfileTarget, { clicked: true }];
+  prompt: [ProfileTarget, { ready: boolean }];
   verify: [Target, { confirmed: boolean }];
 }
 export type Command = keyof Commands;

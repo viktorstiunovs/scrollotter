@@ -39,6 +39,12 @@ let paused = false;
 
 function mode() {
   const cleanup = connection?.cleanup;
+  const budget = byId('budget');
+  const requests = Math.min(input('aiLimit').valueAsNumber, Number(byId('limit', 'select').value));
+  budget.hidden = provider.value === 'rules' || !Number.isInteger(requests) || requests < 0;
+  budget.textContent = requests
+    ? `Up to ${requests} AI ${requests === 1 ? 'request' : 'requests'} per pass. Adjust in Rules.`
+    : 'AI requests are off. Raise the limit in Rules or choose Rules only.';
   start.textContent = cleanup ? 'Compare followers and following' : live.checked ? 'Start live session' : 'Preview feed';
   live.disabled = !!connection && !connection.liveReady;
   byId('explain').textContent = live.disabled
@@ -228,7 +234,7 @@ async function attach() {
     } else {
       void providerChanged();
       const { readable, loaded, counts, sources } = info;
-      byId('readiness').textContent = `${readable} of ${loaded} loaded ${loaded === 1 ? 'post' : 'posts'} readable`;
+      byId('readiness').textContent = `Initial feed check: ${readable} of ${loaded} readable`;
       const available = readable
         ? `Available before filters: ${actions.map(action => `${counts[action]} ${action}`).join(' · ')}. Sessions scroll to find more posts.`
         : loaded ? 'Check for captions and post links. Some action buttons are recognized only in English.'

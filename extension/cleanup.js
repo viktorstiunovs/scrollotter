@@ -29,6 +29,15 @@ export async function cleanup(account, options, signal, status, paused, selectio
     const protectedNames = new Set(handles(options.excludeAuthors));
     const reason = (type, author) => protectedNames.has(author) ? 'Excluded creator'
         : blocked(owner, type, { author }, '', options, rows);
+    async function close(kind) {
+        await step('close', { kind });
+        let checks = 0;
+        while (!(await step('closed', { kind })).closed) {
+            if (++checks === 30)
+                throw new Error(`The ${kind} list did not close. Close it manually and compare again.`);
+            await wait(200);
+        }
+    }
     async function scan(kind, keepOpen = false) {
         await ready();
         const expected = baseline[kind];
@@ -55,10 +64,8 @@ export async function cleanup(account, options, signal, status, paused, selectio
                     const unique = new Set(names);
                     if (unique.size !== expected)
                         break;
-                    if (!keepOpen) {
-                        await step('close', { kind });
-                        await wait(350);
-                    }
+                    if (!keepOpen)
+                        await close(kind);
                     return { names: unique, checkedAt };
                 }
             }
@@ -130,10 +137,8 @@ export async function cleanup(account, options, signal, status, paused, selectio
         status(`${action === 'follow' ? 'Following' : 'Unfollowing'} @${author} · ${done + 1} of ${names.length}`);
         const entry = { action, author, time: Date.now(), key: attemptKey(owner, action, { author }) };
         await send(entry, { author, action, kind, ...baseline, expires }, rows);
-        await step('close', { kind });
+        await close(kind);
         done++;
-        if (done < names.length)
-            await wait(350);
     }
     return `Completed ${done} ${action === 'follow' ? 'follow-back' : 'unfollow'} ${done === 1 ? 'action' : 'actions'}. Compare again for updated totals.`;
 }

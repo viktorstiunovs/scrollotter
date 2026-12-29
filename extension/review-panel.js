@@ -1,5 +1,6 @@
 import { discardReview, lifetime, saveReview } from './review.js';
 import { actions, validComment } from './rules.js';
+import { locate } from './session.js';
 import { button, byId, element, input, message, status } from './ui.js';
 const activity = byId('activity');
 const selected = button('selected');
@@ -7,12 +8,23 @@ const matchesOnly = input('matchesOnly');
 const progress = byId('progress', 'progress');
 export function reviewPanel(current, busy, onDiscard) {
     const queue = [];
+    const skips = byId('skips', 'details');
+    const reasons = new Map();
+    let restored = false;
     let expires = 0;
     let expiryTimer;
+    let inspection;
     function clear() {
+        inspection?.abort();
         clearTimeout(expiryTimer);
         expires = 0;
         queue.length = 0;
+        restored = false;
+        reasons.clear();
+        skips.hidden = true;
+        skips.open = false;
+        byId('skipSummary').textContent = '';
+        byId('skipReasons').replaceChildren();
         activity.replaceChildren();
         byId('queue').hidden = byId('send').hidden = true;
         byId('empty').hidden = false;
@@ -38,12 +50,25 @@ export function reviewPanel(current, busy, onDiscard) {
         }).filter(Boolean).join(' · ') || 'Choose at least one action.';
     }
     function show() {
+        // A pass with only skips still offers Show in feed.
+        if (!busy() && activity.childElementCount && !expires)
+            setExpiry(Date.now() + lifetime);
         const visible = Boolean(queue.length && current() && !busy());
         byId('queue').hidden = byId('send').hidden = !visible;
         byId('empty').hidden = Boolean(activity.childElementCount || busy());
         byId('reviewCount').textContent = visible ? String(queue.length) : '';
-        byId('matches').textContent = `${queue.length} ${queue.length === 1 ? 'match' : 'matches'} · ${activity.childElementCount} checked`;
+        const matches = `${queue.length} ${queue.length === 1 ? 'match' : 'matches'}`;
+        byId('matches').textContent = restored ? `${matches} restored` : `${matches} · ${activity.childElementCount} checked`;
         byId('results').classList.toggle('onlyMatches', visible && matchesOnly.checked);
+        if (!busy() && reasons.size) {
+            const rows = [...reasons].sort((a, b) => b[1] - a[1]);
+            const total = rows.reduce((sum, [, count]) => sum + count, 0);
+            byId('skipSummary').textContent = `${total} ${total === 1 ? 'post' : 'posts'} skipped`;
+            byId('skipReasons').replaceChildren(...rows.flatMap(([reason, count]) => [element('dt', reason), element('dd', String(count))]));
+            if (skips.hidden)
+                skips.open = !queue.length;
+            skips.hidden = false;
+        }
         activity.inert = busy();
         for (const box of activity.querySelectorAll('input')) {
             const allowed = input(box.value);
@@ -71,14 +96,15 @@ export function reviewPanel(current, busy, onDiscard) {
                 byId('saved').textContent = 'Could not save edits. Keep this panel open.';
         });
     }
+    function expire() {
+        clear();
+        status('Review expired. Preview your feed again.');
+    }
     function setExpiry(time) {
         expires = time;
         const until = new Date(time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
         byId('saved').textContent = `Drafts kept until ${until}. Review before sending.`;
-        expiryTimer = window.setTimeout(() => {
-            clear();
-            status('Review expired. Preview your feed again.');
-        }, Math.max(0, time - Date.now()));
+        expiryTimer = window.setTimeout(expire, Math.max(0, time - Date.now()));
     }
     function report(post, reason, comment = '', suggestions = [], decision, checked = suggestions) {
         const entry = document.createElement('li');
@@ -94,13 +120,19 @@ export function reviewPanel(current, busy, onDiscard) {
             const account = current();
             if (!account || busy())
                 return;
+            if (expires <= Date.now())
+                return expire();
+            inspection?.abort();
+            inspection = new AbortController();
+            const { signal } = inspection;
+            status(`Finding @${post.author} in the feed…`);
             try {
-                const { stale } = await account.call('locate', { owner: account.owner, post });
-                if (account === current())
+                const { stale } = await locate(post, signal, args => account.call('locate', { owner: account.owner, ...args }));
+                if (!signal.aborted)
                     status(stale ? 'Post changed or no longer loaded.' : `Showing @${post.author} in the feed.`, stale);
             }
             catch (error) {
-                if (account === current())
+                if (!signal.aborted)
                     status(message(error), true);
             }
         };
@@ -150,9 +182,14 @@ export function reviewPanel(current, busy, onDiscard) {
         activity.append(entry);
         const likes = post.likes !== null && Number.isSafeInteger(post.likes)
             ? ` · ${post.likes.toLocaleString()} ${post.likes === 1 ? 'like' : 'likes'}` : '';
-        return (outcome) => { result.textContent = outcome + likes; };
+        return (outcome, skipped) => {
+            result.textContent = outcome + likes;
+            if (skipped)
+                reasons.set(skipped, (reasons.get(skipped) ?? 0) + 1);
+        };
     }
     function restore(review) {
+        restored = true;
         setExpiry(review.expires);
         for (const { post, decision, draft, suggestions, checked } of review.items) {
             report(post, decision.reason, draft, suggestions, decision, checked)('Restored suggestion');

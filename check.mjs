@@ -111,6 +111,7 @@ try {
   assert.equal(await panel.inputValue('#limit'), '20');
   assert.match(await panel.locator('#readiness').innerText(), /1 of 1/);
   assert.equal(await panel.inputValue('#provider'), 'rules');
+  assert.ok(await panel.isHidden('#budget'));
   assert.equal(await panel.isChecked('#like'), true);
   assert.equal(await panel.isChecked('#follow'), false);
   assert.equal(await panel.isChecked('#comment'), false);
@@ -155,6 +156,7 @@ try {
       pending = true;
       setTimeout(() => {
         if (loaded === 7) {
+          window.earlyPost = pane.querySelector('article');
           pane.replaceChildren(loader);
           pane.scrollTop = 0;
         }
@@ -163,12 +165,59 @@ try {
       }, loaded === 3 ? 3200 : 100);
     };
   });
-  assert.match(await finish(), /Post limit reached.*Checked 10 posts/);
+  await click('start');
+  await panel.waitForFunction(() => document.getElementById('progress').value === 3);
+  await click('pause');
+  await panel.getByText('Paused. Resume to continue this session.').waitFor();
+  await panel.setViewportSize({ width: 320, height: 480 });
+  assert.ok(await panel.evaluate(() => {
+    scrollTo(0, document.body.scrollHeight);
+    return scrollY > 0 && ['pause', 'stop', 'progress', 'status'].every(id => {
+      const { top, bottom } = document.getElementById(id).getBoundingClientRect();
+      return top >= 0 && bottom <= innerHeight;
+    });
+  }));
+  if (process.env.SCREENSHOTS) await panel.screenshot({ path: join(process.env.SCREENSHOTS, 'paused.png') });
+  await panel.setViewportSize({ width: 360, height: 800 });
+  await click('pause');
+  await panel.locator('#stop').waitFor({ state: 'hidden' });
+  assert.match(await panel.locator('#status').innerText(), /Post limit reached.*Checked 10 posts/);
   assert.equal(await panel.locator('#activity li').count(), 10);
   assert.deepEqual(await feed.evaluate(() => [window.scrollY, document.querySelectorAll('article').length]), [0, 3]);
   assert.deepEqual(await actions(), []);
-  await click('discard');
-  await panel.getByText('Review discarded.').waitFor();
+  // Instagram can mount the earlier article only after scrolling back to its old position.
+  const recycle = mode => feed.evaluate(mode => {
+    const pane = document.querySelector('main');
+    pane.querySelectorAll('[data-early]').forEach(post => post.remove());
+    pane.scrollTop = pane.scrollHeight;
+    pane.onscroll = () => {
+      if (pane.scrollTop > 5) return;
+      pane.onscroll = null;
+      setTimeout(() => {
+        const early = window.earlyPost.cloneNode(true);
+        early.dataset.early = '';
+        if (mode === 'changed') early.querySelector('img').alt = 'Changed after preview';
+        pane.prepend(early);
+        if (mode === 'duplicate') pane.prepend(early.cloneNode(true));
+      }, 350);
+    };
+  }, mode);
+  for (const mode of ['changed', 'duplicate', 'unchanged']) {
+    await recycle(mode);
+    await panel.locator('.inspect').first().click();
+    await panel.getByText(mode === 'unchanged' ? 'Showing @creator in the feed.' : 'Post changed or no longer loaded.').waitFor();
+    assert.ok(await feed.locator('[data-early]').count());
+    assert.deepEqual(await actions(), []);
+  }
+  await recycle('unchanged');
+  await click('none');
+  await panel.locator('#activity input[value=like]').first().check();
+  assert.match(await finish('selected'), /Session complete.*Checked 1 post.*0 AI requests/);
+  assert.deepEqual(await actions(), ['Like']);
+  assert.equal(await feed.locator('[data-early] [role=button] svg').getAttribute('aria-label'), 'Unlike');
+  assert.deepEqual(await panel.evaluate(() => window.nativeCalls), []);
+  await panel.evaluate(() => chrome.storage.local.remove('owner:like:batch1'));
+  await view('run');
   await click('live');
   await feed.reload();
   await panel.waitForFunction(() => !document.querySelector('#start').disabled && !document.querySelector('#live').checked);
@@ -176,6 +225,29 @@ try {
   await panel.selectOption('#limit', '1');
   await panel.selectOption('#provider', 'browser');
   await panel.fill('#interests', 'Practical filmmaking');
+  assert.match(await panel.innerText('#budget'), /Up to 1 AI request per pass/);
+  await view('rules');
+  await panel.locator('#timing summary').click();
+  await panel.fill('#aiLimit', '0');
+  await view('run');
+  assert.match(await panel.innerText('#budget'), /AI requests are off/);
+  assert.match(await finish(), /0 AI requests/);
+  assert.equal(await panel.innerText('#skipSummary'), '1 post skipped');
+  assert.equal(await panel.innerText('#skipReasons dt'), 'Session AI request limit reached');
+  assert.equal(await panel.innerText('#skipReasons dd'), '1');
+  assert.equal(await panel.isVisible('#skipReasons'), true);
+  await screenshot('budget-exhausted');
+  await panel.evaluate(() => {
+    const now = Date.now;
+    Date.now = () => now() + 31 * 60 * 1000;
+    try { document.querySelector('.inspect').click(); } finally { Date.now = now; }
+  });
+  assert.match(await panel.innerText('#status'), /Review expired/);
+  assert.equal(await panel.locator('#activity li').count(), 0);
+  assert.ok(await panel.isHidden('#skips'));
+  await view('rules');
+  await panel.fill('#aiLimit', '5');
+  await view('run');
   await panel.getByText('Chrome needs to download a local model. This can take several GB.').waitFor();
   assert.equal(await panel.evaluate(() => window.modelCreates), 0);
   assert.match(await finish(), /Chrome needs to download/);
@@ -186,6 +258,7 @@ try {
   await panel.getByText('Chrome AI is ready on this device.').waitFor();
   assert.equal(await panel.evaluate(() => window.modelCreates), 1);
   assert.match(await finish(), /1 AI request/);
+  assert.ok(await panel.isHidden('#skips'));
   assert.equal(await panel.evaluate(() => window.modelCreates), 2);
   assert.deepEqual(await actions(), []);
   await seed();
@@ -491,6 +564,7 @@ try {
   await click('live');
   await click('start');
   await panel.waitForFunction(() => window.release, null, { polling: 50 });
+  assert.match(await panel.innerText('#status'), /AI request 1 of 5/);
   await feed.reload();
   await panel.locator('#start:enabled').waitFor();
   await panel.evaluate(() => { window.release(); delete window.release; });
@@ -769,12 +843,38 @@ try {
       : data.description === 'Irrelevant' ? { ...reply, like: false, reason: 'Off topic' } : reply;
   }, decision);
   await panel.selectOption('#limit', '3');
+  await view('rules');
+  await panel.fill('#excludeWords', 'irrelevant');
+  await panel.locator('#timing summary').click();
+  await panel.fill('#aiLimit', '0');
+  await view('run');
+  assert.match(await finish(), /0 AI requests/);
+  assert.equal(await panel.innerText('#skipSummary'), '3 posts skipped');
+  assert.deepEqual(await panel.locator('#skipReasons > *').allTextContents(),
+    ['Session AI request limit reached', '2', 'Excluded phrase', '1']);
+  await view('rules');
+  await panel.fill('#excludeWords', '');
+  await panel.fill('#aiLimit', '5');
+  await view('run');
+  assert.match(await panel.innerText('#budget'), /Up to 3 AI requests/);
   assert.match(await finish(), /Preview complete/);
   assert.equal(await panel.locator('#activity li:visible').count(), 2);
+  assert.equal(await panel.innerText('#skipSummary'), '1 post skipped');
+  assert.equal(await panel.isHidden('#skipReasons'), true);
+  await click('skipSummary');
+  assert.equal(await panel.innerText('#skipReasons dt'), 'AI found no match');
+  assert.equal(await panel.innerText('#skipReasons dd'), '1');
+  await screenshot('mixed-results');
   await click('matchesOnly');
   assert.equal(await panel.locator('#activity li:visible').count(), 3);
   await panel.getByText('Off topic').waitFor();
   assert.deepEqual(await actions(), []);
+  await click('connect');
+  await panel.getByText(/Review restored/).waitFor();
+  await view('results');
+  assert.ok(await panel.isHidden('#skips'));
+  assert.equal(await panel.locator('#activity li').count(), 2);
+  assert.equal(await panel.innerText('#matches'), '2 matches restored');
   await click('discard');
   await panel.getByText('Review discarded.').waitFor();
   await click('connect');
@@ -936,8 +1036,17 @@ try {
         modal.id = kind + '-list';
         modal.innerHTML = '<h2>' + kind + '</h2><button aria-label="Close">Close</button>';
         modal.querySelector('button').onclick = () => {
-          modal.remove();
-          if (window.lazyLists) history.pushState({}, '', '/owner/');
+          if (!window.lazyLists) return modal.remove();
+          window.closeCount = (window.closeCount || 0) + 1;
+          // Both event orders occur: the route or the closing animation can finish first.
+          const back = () => history.pushState({}, '', '/owner/');
+          if (kind === 'followers') {
+            back();
+            setTimeout(() => modal.remove(), 750);
+          } else {
+            modal.remove();
+            setTimeout(back, 750);
+          }
         };
         const people = document.createElement('section');
         modal.append(people);
@@ -959,7 +1068,21 @@ try {
                 button.textContent = 'Follow';
                 ask.remove();
               };
-              document.body.append(ask);
+              if (window.slowPrompt) {
+                window.promptCount = (window.promptCount || 0) + 1;
+                const shell = document.createElement('div');
+                shell.setAttribute('role','dialog');
+                setTimeout(() => document.body.append(shell), 200);
+                setTimeout(() => {
+                  shell.setAttribute('aria-busy','true');
+                  shell.textContent = 'Loading...';
+                }, 600);
+                setTimeout(() => {
+                  shell.replaceChildren(ask.querySelector('p').cloneNode(true));
+                  shell.insertAdjacentHTML('beforeend', '<button>Cancel</button>');
+                }, 1000);
+                setTimeout(() => shell.replaceWith(ask), 1500);
+              } else document.body.append(ask);
             }
           };
           people.append(row);
@@ -1023,6 +1146,19 @@ try {
   await slowProfileReload();
   await panel.evaluate(() => window.completeSettings());
   assert.equal(await panel.inputValue('#limit'), '20');
+  await panel.evaluate(async () => {
+    const { call, owner } = await (await import('./session.js')).connect();
+    const args = { owner, kind: 'followers' };
+    await call('open', args);
+    window.tryClose = () => call('close', args);
+  });
+  await feed.locator('[aria-label=Close]').evaluate(el => { el.textContent = 'Follow'; });
+  await assert.rejects(panel.evaluate(() => window.tryClose()), /Cannot close/);
+  await feed.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<div role="dialog">Unexpected prompt</div>'));
+  await assert.rejects(panel.evaluate(() => window.tryClose()), /Unexpected Instagram dialog/);
+  assert.equal(await feed.locator('[role=dialog]').count(), 2);
+  await feed.locator('[role=dialog]').evaluateAll(dialogs => dialogs.forEach(el => el.remove()));
+  await panel.evaluate(() => { delete window.tryClose; });
   await feed.locator('main a[aria-controls]').evaluateAll(links => links.forEach(link => link.removeAttribute('aria-controls')));
   assert.match(await finish(), /Cannot verify that the followers list belongs to @owner/);
   assert.equal(await panel.locator('#people input').count(), 0);
@@ -1060,6 +1196,8 @@ try {
   await panel.locator('#stop').waitFor({ state: 'hidden' });
   assert.match(await panel.locator('#totals').innerText(), /Comparison only/);
   assert.match(await panel.locator('#status').innerText(), /Comparison complete.*read-only/);
+  assert.equal(await feed.evaluate(() => window.closeCount), 2);
+  assert.equal(new URL(feed.url()).pathname, '/owner/');
   assert.equal(await panel.locator('#people').innerText(), '@outgoing');
   assert.equal(await panel.locator('#apply').isHidden(), true);
   assert.equal(await panel.locator('#people input').count(), 0);
@@ -1117,6 +1255,16 @@ try {
     window.tryAction = () => call('confirm', args);
     return { owner, counts };
   }), { owner: 'owner', counts: { followers: 2, following: 2 } });
+  const prompt = feed.locator('[role=dialog]').last();
+  await prompt.evaluate(el => { el.ariaLabel = 'Unfollow @another'; });
+  await assert.rejects(panel.evaluate(() => window.tryAction()), /Cannot verify the unfollow prompt/);
+  await prompt.evaluate(el => {
+    el.removeAttribute('aria-label');
+    el.querySelector('button').ariaLabel = 'Cancel';
+  });
+  await assert.rejects(panel.evaluate(() => window.tryAction()), /Cannot verify the unfollow prompt/);
+  await prompt.locator('button').evaluate(el => el.removeAttribute('aria-label'));
+  assert.deepEqual(await actions(), []);
   await feed.locator('nav').evaluate(nav => { nav.hidden = true; });
   await blockedAction();
   await feed.locator('nav').evaluate(nav => {
@@ -1189,7 +1337,9 @@ try {
   await finish();
   await panel.selectOption('#group', 'unfollow');
   await click('chooseAll');
+  await feed.evaluate(() => { window.slowPrompt = true; });
   assert.match(await finish('apply'), /Completed 1/);
+  assert.equal(await feed.evaluate(() => window.promptCount), 1);
   assert.deepEqual(await actions(), ['follow:fan', 'unfollow:outgoing']);
   await view('history');
   await panel.getByText('2 attempts · 2 observed on screen').waitFor();

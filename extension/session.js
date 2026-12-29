@@ -80,6 +80,18 @@ function delay(ms, signal) {
         signal.addEventListener('abort', abort, { once: true });
     });
 }
+// A virtualized feed may need a render after returning to the sampled position.
+export async function locate(post, signal, read) {
+    for (let attempt = 0; attempt <= 10; attempt++) {
+        if (attempt)
+            await delay(200, signal);
+        signal.throwIfAborted();
+        const result = await read({ post, checking: attempt > 0 });
+        if (!('waiting' in result))
+            return result;
+    }
+    return { stale: true };
+}
 export function controls(connection, options, signal, status, paused) {
     const { owner, call } = connection;
     function checkTime() {
@@ -135,7 +147,12 @@ export function controls(connection, options, signal, status, paused) {
                 throw new Error('Could not verify the click. Check Instagram.');
             if (args.action === 'unfollow') {
                 openedPrompt = true;
-                await delay(450, signal);
+                let checks = 0;
+                while (!(await step('prompt', args)).ready) {
+                    if (++checks === 30)
+                        throw new Error('The unfollow prompt did not appear. Check Instagram; this action won’t be retried.');
+                    await delay(200, signal);
+                }
                 const confirmation = await step('confirm', args);
                 if (confirmation.clicked !== true)
                     throw new Error('Check the unfollow prompt on Instagram.');
@@ -175,6 +192,7 @@ export async function run(connection, options, signal, report, status, paused = 
     const creators = new Set();
     const queue = options.queue;
     const limit = queue?.length ?? options.limit;
+    const skip = (post, reason) => report(post, reason)('Skip', reason);
     let history;
     let stalled = 0;
     let searches = 0;
@@ -183,11 +201,11 @@ export async function run(connection, options, signal, report, status, paused = 
         await ready();
         const selected = queue?.[seen.length];
         status(`Looking for post ${seen.length + 1} of ${limit}…`);
-        const current = selected ? await step('locate', { post: selected.post }) : await step('next', { seen });
+        const current = selected ? await locate(selected.post, signal, args => step('locate', args)) : await step('next', { seen });
         signal.throwIfAborted();
         if (selected && current.stale) {
             seen.push(selected.post.id);
-            report(selected.post, 'Post changed or no longer loaded.')('Skip');
+            skip(selected.post, 'Post changed or no longer loaded.');
             continue;
         }
         const { post } = current;
@@ -203,9 +221,9 @@ export async function run(connection, options, signal, report, status, paused = 
         }
         stalled = searches = 0;
         seen.push(post.id);
-        const skip = excluded(post, options) || (options.unique && creators.has(post.author) && 'Already selected this creator');
-        if (skip) {
-            report(post, skip)('Skip');
+        const exclusion = excluded(post, options) || (options.unique && creators.has(post.author) && 'Already selected this creator');
+        if (exclusion) {
+            skip(post, exclusion);
             continue;
         }
         status(`Reading @${post.author} · ${seen.length} of ${limit}`);
@@ -216,19 +234,24 @@ export async function run(connection, options, signal, report, status, paused = 
                 (action !== 'comment' || post.caption) && (options.provider !== 'rules' || action === 'like' || action === 'save'));
             const exclusions = possible.map(action => blocked(owner, action, post, '', options, rows));
             if (exclusions.every(Boolean)) {
-                report(post, exclusions[0] || 'No eligible actions on this post')('Skip');
+                skip(post, exclusions[0] || 'No eligible actions on this post');
                 continue;
             }
             if (options.provider !== 'rules' && (post.caption || post.description)) {
                 if (calls >= options.aiLimit) {
-                    report(post, 'Session AI request limit reached')('Skip');
+                    skip(post, 'Session AI request limit reached');
                     continue;
                 }
                 await ready();
-                calls++;
             }
         }
-        const decision = selected ? selected.decision : await analyze(post, options.interests, signal, options.provider, ready);
+        const decision = selected ? selected.decision : await analyze(post, options.interests, signal, options.provider, async (stage) => {
+            await ready();
+            if (stage === 'decision') {
+                calls++;
+                status(`Checking @${post.author} · AI request ${calls} of ${Math.min(options.aiLimit, limit)}`);
+            }
+        });
         signal.throwIfAborted();
         const chosen = select(post, decision, options).filter(action => !selected || selected.actions.includes(action));
         const comment = decision.comment.trim();
@@ -236,7 +259,9 @@ export async function run(connection, options, signal, report, status, paused = 
         const pending = chosen.filter((_, index) => !reasons[index]);
         const update = report(post, decision.reason, pending.includes('comment') ? comment : '', options.live ? [] : pending, decision);
         if (!pending.length) {
-            update(reasons[0] || (decision.like ? 'No eligible actions' : 'Skip'));
+            const reason = reasons[0] || (decision.like ? 'No eligible actions on this post'
+                : post.caption || post.description ? 'AI found no match' : 'No caption or image description');
+            update(decision.like ? reason : 'Skip', reason);
             continue;
         }
         creators.add(post.author);
@@ -251,12 +276,13 @@ export async function run(connection, options, signal, report, status, paused = 
             continue;
         }
         const done = [];
+        let sent = false;
         for (const action of pending) {
             await ready(rows);
             const reason = excluded(post, options) || blocked(owner, action, post, comment, options, rows);
             if (reason) {
                 done.push(reason);
-                update(done.join(', '));
+                update(done.join(', '), !sent && done.length === pending.length ? done[0] : undefined);
                 continue;
             }
             status(`${action} · @${post.author} · ${seen.length} of ${limit}`);
@@ -270,6 +296,7 @@ export async function run(connection, options, signal, report, status, paused = 
             }
             signal.throwIfAborted();
             await send(record(action), args, rows);
+            sent = true;
             done.push({ like: 'Liked', save: 'Saved', follow: 'Followed or requested', comment: 'Commented' }[action]);
             update(done.join(', '));
         }

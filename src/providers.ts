@@ -115,7 +115,7 @@ export async function setupBrowser(signal: AbortSignal, status: Status) {
 
 type InputPost = Pick<Post, 'caption' | 'description'>;
 export async function analyze(post: InputPost, interests: string, signal: AbortSignal, provider: Provider,
-  beforeRequest?: () => Promise<void>): Promise<Decision> {
+  beforeRequest?: (stage: 'setup' | 'decision') => Promise<void>): Promise<Decision> {
   signal.throwIfAborted();
   if (provider === 'rules') return { reason: 'Matched your audience rules.', like: true, follow: false, comment: '' };
   if (!post.caption && !post.description) {
@@ -130,7 +130,7 @@ export async function analyze(post: InputPost, interests: string, signal: AbortS
     if (!state.ready) throw new Error(state.message);
     const api = promptAPI();
     if (!api) throw new Error('Chrome AI is unavailable on this device.');
-    await beforeRequest?.();
+    await beforeRequest?.('setup');
     const session = await bounded(signal, 30000, async deadline => {
       const model = await api.create({ ...language, signal: deadline, initialPrompts: [{ role: 'system', content: instructions }] });
       if (deadline.aborted) model.destroy();
@@ -138,7 +138,7 @@ export async function analyze(post: InputPost, interests: string, signal: AbortS
       return model;
     });
     try {
-      await beforeRequest?.();
+      await beforeRequest?.('decision');
       const reply = await bounded(signal, 30000, deadline =>
         session.prompt(JSON.stringify(input), { signal: deadline, responseConstraint: schema }));
       let value: unknown;
@@ -149,7 +149,7 @@ export async function analyze(post: InputPost, interests: string, signal: AbortS
     }
   }
   if (!await desktopAllowed(provider, signal)) throw new Error(needsAccess);
-  await beforeRequest?.();
+  await beforeRequest?.('decision');
   return bounded(signal, provider === 'apple' ? 30000 : 70000, async deadline => {
     const result = await native(provider, deadline, input);
     if (provider === 'apple') return decision(result);

@@ -39,7 +39,7 @@ export function profile(args: PageRequest): PageResult {
     return { ...fail('Open your own Instagram profile.'), identityError: true, waitingForProfile: true };
   }
   const liveReady = (viewer.username === owner && viewer.hasCookie) || sources.size > 0;
-  if (!liveReady && (command === 'click' || command === 'confirm' || command === 'verify')) {
+  if (!liveReady && (command === 'click' || command === 'confirm' || command === 'prompt' || command === 'verify')) {
     return { ...fail('Cannot verify the active account for live actions. Reload your profile and reconnect.'), identityError: true };
   }
   if (all(document, '[role=alert], [role=status], [aria-live=assertive]').some((el) =>
@@ -105,7 +105,7 @@ export function profile(args: PageRequest): PageResult {
     counts[kind] = count;
   }
   if (command === 'account') return { owner, viewer, liveReady, counts, cleanup: true };
-  if (!('kind' in args) || !['open', 'read', 'close', 'click', 'confirm', 'verify'].includes(command)) return fail('Invalid profile request.');
+  if (!('kind' in args) || !['open', 'read', 'close', 'closed', 'click', 'confirm', 'prompt', 'verify'].includes(command)) return fail('Invalid profile request.');
   const { kind } = args;
   if (kind !== 'followers' && kind !== 'following') return fail('Invalid profile request.');
   const route = location.pathname.split('/')[2];
@@ -123,8 +123,14 @@ export function profile(args: PageRequest): PageResult {
     return one(matches) === kind;
   }));
   const controlled = lists[kind].getAttribute('aria-controls');
-  if (list && (controlled ? !list.contains(document.getElementById(controlled)) : route !== kind)) {
+  // The URL may return to the profile before the closing animation finishes.
+  if (list && (controlled ? !list.contains(document.getElementById(controlled)) : route !== kind && command !== 'closed')) {
     return fail(`Cannot verify that the ${kind} list belongs to @${owner}. Close it and compare again.`);
+  }
+  if (command === 'closed') {
+    if (!dialogs.length) return { closed: !route };
+    if (dialogs.length === 1 && list) return { closed: false };
+    return fail('Unexpected Instagram dialog. Close it and scan again.');
   }
   const busy = '[role=progressbar], [aria-busy=true]';
   const loading = list && (list.matches(busy) || all(list, busy).length);
@@ -137,7 +143,7 @@ export function profile(args: PageRequest): PageResult {
       return fail('The relationship list is still loading. Close it and compare again.');
     }
   }
-  if ((args.command === 'click' || args.command === 'confirm') && 'author' in args) {
+  if ((args.command === 'click' || args.command === 'confirm' || args.command === 'prompt') && 'author' in args) {
     if (counts.followers !== args.followers || counts.following !== args.following) {
       return fail('Relationships changed while waiting. Close the list and compare again.');
     }
@@ -145,8 +151,10 @@ export function profile(args: PageRequest): PageResult {
   const stale = () => !('expires' in args && Number.isFinite(args.expires) && args.expires > Date.now());
   const expired = 'The comparison is too old. Close the open list and compare again.';
   const promptError = 'Cannot verify the unfollow prompt. Check Instagram.';
-  if (!list || dialogs.length !== (command === 'confirm' ? 2 : 1)) {
-    if (command === 'confirm') return fail(promptError);
+  const prompting = command === 'confirm' || command === 'prompt';
+  const waitingForPrompt = command === 'prompt' && dialogs.length === 1;
+  if (!list || dialogs.length !== (prompting && !waitingForPrompt ? 2 : 1)) {
+    if (prompting) return fail(promptError);
     if (command === 'read' && (!dialogs.length || (dialogs.length === 1 && !list &&
         (dialogs[0].matches(busy) || all(dialogs[0], busy).length)))) return { waiting: true };
     if (args.command === 'verify' && 'author' in args && dialogs.length <= 2 && dialogs.some(d => text(d).includes(`@${args.author}`))) {
@@ -155,8 +163,10 @@ export function profile(args: PageRequest): PageResult {
     return fail('Unexpected Instagram dialog. Close it and scan again.');
   }
   if (command === 'close') {
-    const close = one(buttons(list).filter(el => /^(close|cerrar)$/i.test(label(el)) ||
-      el.querySelector('[aria-label="Close" i], [aria-label="Cerrar" i]')));
+    const close = one(buttons(list).filter(el => {
+      const labels = [text(el), el.ariaLabel, ...all(el, '[aria-label]').map(icon => icon.ariaLabel)];
+      return labels.some(Boolean) && labels.every(value => !value || /^(close|cerrar)$/i.test(value));
+    }));
     if (!close) return fail('Cannot close the list. Close it manually and scan again.');
     close.click();
     return { closed: true };
@@ -200,13 +210,30 @@ export function profile(args: PageRequest): PageResult {
   const state = control && (!text(control) || text(control).toLowerCase() === label(control).toLowerCase())
     ? label(control).toLowerCase() : '';
   const canFollow = state === 'follow' || state === 'follow back';
-  if (command === 'confirm') {
-    const question = one(dialogs.filter((el) => el !== list));
-    const confirm = question && one(buttons(question).filter((el) => label(el) === 'Unfollow'));
-    const mentions = question && text(question).toLowerCase().match(/@[\w.]+/g);
-    if (action !== 'unfollow' || state !== 'following' || !confirm || !mentions?.includes(`@${author}`) ||
-        mentions.some(name => name !== `@${author}`) || !/unfollow/i.test(text(question))) return fail(promptError);
+  if (prompting) {
+    if (action !== 'unfollow' || state !== 'following') return fail(promptError);
     if (stale()) return fail(expired);
+    if (waitingForPrompt) return { ready: false };
+    const question = one(dialogs.filter((el) => el !== list));
+    if (!question) return fail(promptError);
+    const body = text(question).toLowerCase();
+    const choices = buttons(question);
+    const pending = question.matches(busy) || all(question, busy).length > 0;
+    const mentions = `${body} ${question.ariaLabel || ''}`.toLowerCase().match(/@[\w.]+/g) || [];
+    if (mentions.some(name => name !== `@${author}`)) return fail(promptError);
+    // A dialog shell can mount before Instagram fills in the question and its buttons.
+    if (command === 'prompt' && !choices.length && !question.ariaLabel &&
+        (!body || (pending && /^loading[.…]*$/.test(body)))) return { ready: false };
+    if (!body.includes('unfollow') || !body.match(/@[\w.]+/g)?.includes(`@${author}`)) return fail(promptError);
+    const cancelOnly = choices.every(el => label(el) === 'Cancel' && (!text(el) || text(el) === 'Cancel'));
+    if (command === 'prompt' && (!choices.length || (pending && cancelOnly))) return { ready: false };
+    const confirm = one(choices.filter((el) =>
+      /^unfollow$/i.test(label(el)) || /^unfollow$/i.test(text(el))));
+    if (!confirm || label(confirm) !== 'Unfollow' ||
+        (text(confirm) && text(confirm) !== 'Unfollow')) return fail(promptError);
+    if (stale()) return fail(expired);
+    if (command === 'prompt') return { ready: !pending };
+    if (pending) return fail(promptError);
     confirm.click();
     return { clicked: true };
   }

@@ -68,9 +68,12 @@ export function feed(args) {
         for (const code of codes)
             ids.set(code, (ids.get(code) ?? 0) + 1);
         const id = only(codes);
+        // Count duplicate permalinks everywhere, but only parse controls we can use.
+        if (!id || ('post' in args && args.post.id !== id) || (args.command === 'next' && args.seen.includes(id)))
+            return;
         const authorLink = links.find((a) => handle(a) && text(a).toLowerCase() === handle(a));
         const author = authorLink && handle(authorLink);
-        if (!id || !authorLink || !author || author === owner || /^(Sponsored|Paid partnership.*)$/im.test(text(article)))
+        if (!authorLink || !author || author === owner || /^(Sponsored|Paid partnership.*)$/im.test(text(article)))
             return;
         if (permalinks.some(([, name]) => name && name.toLowerCase() !== author))
             return;
@@ -194,28 +197,44 @@ export function feed(args) {
         }
         return { owner, viewer, liveReady, sources: [...sources], loaded: articles.length, readable: readable.length, counts };
     }
-    if (command === 'next') {
+    function feedPane() {
         // Home can scroll inside a pane while the page itself stays fixed.
-        let scroller = document.scrollingElement ?? document.documentElement;
         for (let el = articles.at(-1)?.parentElement ?? document.querySelector('main, [role=main]'); el && el !== document.scrollingElement; el = el.parentElement) {
             if (el.scrollHeight > el.clientHeight && /^(auto|scroll|overlay)$/.test(getComputedStyle(el).overflowY)) {
-                scroller = el;
-                break;
+                return el;
             }
         }
+        return document.scrollingElement ?? document.documentElement;
+    }
+    if (command === 'next') {
+        const scroller = feedPane();
         const top = Math.max(80, scroller.getBoundingClientRect().top);
-        const next = posts.find(({ article, post }) => article.getBoundingClientRect().bottom > top && !args.seen.includes(post.id));
+        const next = posts.find(({ article }) => article.getBoundingClientRect().bottom > top);
         if (!next) {
             const previous = scroller.scrollTop;
             scroller.scrollBy({ top: scroller.clientHeight * 0.8, behavior: 'instant' });
             return { waiting: true, moved: scroller.scrollTop > previous };
         }
         next.article.scrollIntoView({ block: 'center', behavior: 'instant' });
+        // Only the latest pass in this document and pane. A position is never evidence of identity.
+        const positions = globalThis.scrollOtterPositions ??= new WeakMap();
+        if (!args.seen.length || !positions.has(scroller))
+            positions.set(scroller, new Map());
+        positions.get(scroller).set(`${owner}:${next.post.id}`, scroller.scrollTop);
         return { post: next.post };
     }
     if (!('post' in args) || !['locate', 'verify', 'draft', 'click'].includes(command))
         return error('Invalid feed request.');
     const target = only(posts.filter(({ post }) => post.id === args.post.id && post.author === args.post.author));
+    if (!target && command === 'locate' && !ids.has(args.post.id)) {
+        const scroller = feedPane();
+        const top = globalThis.scrollOtterPositions?.get(scroller)?.get(`${owner}:${args.post.id}`);
+        if (top !== undefined) {
+            if (!args.checking)
+                scroller.scrollTo({ top, behavior: 'instant' });
+            return { waiting: true, moved: !args.checking };
+        }
+    }
     if (!target)
         return command === 'locate' ? { stale: true } : error('The post changed or disappeared. Check the feed.');
     const { post, article, state, heart, like, bookmark, save, follow, box, replies, canComment } = target;

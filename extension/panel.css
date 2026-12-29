@@ -38,7 +38,11 @@ summary { font-weight: 600; cursor: pointer; color: var(--muted); }
 #checks button, #setup button { margin-top: 12px; }
 #setup button { width: 100%; background: var(--ink); color: var(--paper); }
 #setup button:hover { background: var(--action); }
-progress { display: block; width: 100%; accent-color: var(--action); margin-top: 16px; }
+#sessionBar:has(#stop:not([hidden])) {
+  position: sticky; top: 0; z-index: 1; background: var(--paper);
+  padding: 8px 0 12px; border-bottom: 1px solid var(--line);
+}
+progress { display: block; width: 100%; accent-color: var(--action); }
 nav, .controls, .times { display: flex; gap: 8px; }
 nav { border-bottom: 1px solid var(--line); margin-bottom: 16px; }
 nav button { flex: 1; background: transparent; padding: 10px 0; border: none; border-bottom: 3px solid transparent; border-radius: 0; color: var(--muted); }
@@ -52,6 +56,7 @@ section > h2:first-child { margin-top: 0; }
 .row input[type=number] { width: 100px; flex: none; }
 #provider { width: 100%; margin: 6px 0; }
 #providerHint, #providerState, #range { font-size: 13px; }
+#budget { font-size: 13px; margin-top: 8px; }
 #providerState { margin: 3px 0 12px; }
 #setupProvider, #revoke { margin: 0 0 12px; }
 #targets textarea { margin: 6px 0 12px; }
@@ -96,8 +101,8 @@ input:not([type=checkbox]) { cursor: text; min-width: 0; }
 .choice { padding: 8px 0; font-weight: 500; }
 .mode { padding: 12px 0 4px; }
 #explain { font-size: 13px; }
-form button, #selected { margin-top: 14px; width: 100%; min-height: 44px; border: none; background: var(--ink); color: var(--paper); }
-form button:hover:enabled, form:has(#live:checked) #start, #stop, #selected { background: var(--action); color: var(--paper); }
+form button, #pause, #stop, #selected { margin-top: 14px; width: 100%; min-height: 44px; border: none; background: var(--ink); color: var(--paper); }
+form button:hover:enabled, form:has(#live:checked) #start, #pause:hover:enabled, #stop, #selected { background: var(--action); color: var(--paper); }
 form button.secondary { color: var(--ink); background: transparent; border: 1px solid var(--control); }
 form button.textButton { color: var(--muted); background: transparent; text-decoration: underline; text-underline-offset: 3px; min-height: 32px; padding: 3px; }
 form button:is(.secondary, .textButton):hover { background: var(--soft); color: var(--ink); }
@@ -110,6 +115,11 @@ form button:is(.secondary, .textButton):hover { background: var(--soft); color: 
 #send { border-top: 1px solid var(--line); padding-bottom: 10px; }
 #send p { margin-top: 6px; text-align: center; }
 #reviewCount { color: var(--action); }
+#skips { margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+#skipSummary { color: var(--ink); }
+#skipSummary::marker { color: var(--action); }
+#skipReasons { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; margin: 8px 0 0; color: var(--muted); }
+#skipReasons dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 #results { padding-bottom: 10px; }
 #results.onlyMatches li:not(.match) { display: none; }
 #results li { scroll-margin-block: 100px; }

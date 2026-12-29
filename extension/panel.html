@@ -36,7 +36,14 @@
         <button data-view="rules" aria-pressed="false">Rules</button>
         <button data-view="history" aria-pressed="false">Activity</button>
       </nav>
-      <p role="status" id="status"></p>
+      <div id="sessionBar">
+        <p role="status" id="status"></p>
+        <progress id="progress" aria-label="Posts checked" hidden></progress>
+        <div class="controls">
+          <button id="pause" type="button" hidden>Pause</button>
+          <button id="stop" type="button" hidden>Stop session</button>
+        </div>
+      </div>
       <form novalidate hidden>
         <fieldset id="settings">
           <section id="run">
@@ -77,6 +84,7 @@
                 <option>1</option><option>3</option><option>5</option><option>10</option><option selected>20</option><option>30</option>
               </select>
             </div>
+            <p id="budget" hidden></p>
             <label class="mode"><input id="live" type="checkbox" aria-describedby="explain"> Run live on Instagram</label>
             <p id="explain"></p>
             </div>
@@ -180,11 +188,6 @@
           </section>
         </fieldset>
         <button id="start" type="submit" disabled>Preview feed</button>
-        <progress id="progress" aria-label="Posts checked" hidden></progress>
-        <div class="controls">
-          <button id="pause" type="button" hidden>Pause</button>
-          <button id="stop" type="button" hidden>Stop session</button>
-        </div>
       </form>
       <section id="relationships" hidden>
         <label for="group">Relationship</label>
@@ -206,6 +209,10 @@
       <button id="openProfile" type="button" hidden>Open my profile for cleanup</button>
       <section id="results" hidden>
         <p id="empty">Preview your feed to review suggestions here.</p>
+        <details id="skips" hidden>
+          <summary id="skipSummary"></summary>
+          <dl id="skipReasons"></dl>
+        </details>
         <div id="queue" hidden>
           <div class="row">
             <h2 id="matches">Suggestions</h2>

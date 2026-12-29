@@ -98,6 +98,62 @@ test('discovery stops on a stalled or endlessly unreadable feed, and Stop interr
     text => { if (text.startsWith('Waiting')) stop.abort(); }), { name: 'AbortError' });
 });
 
+test('reviewed posts get one scroll, bounded rechecks, and fresh filters without AI', async t => {
+  const data = fixture(t);
+  t.mock.method(globalThis, 'setTimeout', callback => queueMicrotask(callback));
+  const queue = [{ post, decision, actions: ['like'] }];
+  for (const outcome of ['missing', 'changed', 'over limit', 'found']) {
+    let reads = 0;
+    let clicked = 0;
+    const call = async (command, args) => {
+      if (command === 'locate') {
+        assert.equal(args.checking, reads > 0);
+        assert.ok(++reads <= 11);
+        if (reads <= 2 || outcome === 'missing') return { waiting: true, moved: reads === 1 };
+        if (outcome === 'changed') return { stale: true };
+        return { post: { ...post, likes: outcome === 'over limit' ? 100 : 99 } };
+      }
+      if (command === 'click') {
+        assert.equal(args.post.likes, 99);
+        clicked++;
+        return { clicked: true };
+      }
+      assert.equal(command, 'verify');
+      return { confirmed: true };
+    };
+    const result = await run({ ...account, call }, { ...options, provider: 'codex', skipLikes: 100, queue },
+      new AbortController().signal, () => noop, noop);
+    assert.match(result, /0 AI requests/);
+    assert.equal(reads, outcome === 'missing' ? 11 : 3);
+    assert.equal(clicked, outcome === 'found' ? 1 : 0);
+    assert.equal(Object.keys(data).length, clicked);
+  }
+});
+
+test('stop, pause and review expiry interrupt recovery before any new page request', async t => {
+  const data = fixture(t);
+  let time = Date.now();
+  t.mock.method(Date, 'now', () => time);
+  t.mock.method(globalThis, 'setTimeout', callback => queueMicrotask(callback));
+  for (const mode of ['stop', 'pause', 'expire']) {
+    const controller = new AbortController();
+    let reads = 0;
+    const call = async command => {
+      assert.equal(command, 'locate');
+      assert.equal(++reads, 1);
+      if (mode === 'stop') controller.abort();
+      if (mode === 'expire') time += 1000;
+      return { waiting: true, moved: true };
+    };
+    const queue = [{ post, decision, actions: ['like'] }];
+    const status = text => { if (text.startsWith('Paused')) controller.abort(); };
+    await assert.rejects(run({ ...account, call }, { ...options, expires: time + 500, queue }, controller.signal,
+      () => noop, status, () => mode === 'pause' && reads > 0), mode === 'expire' ? /Review expired/ : { name: 'AbortError' });
+    assert.equal(reads, 1);
+    assert.deepEqual(data, {});
+  }
+});
+
 test('pause during the final tab lookup holds the click and stop releases a non-send', async t => {
   const data = fixture(t);
   const stop = new AbortController();
@@ -151,13 +207,69 @@ test('stop after a click or an unverified unfollow prompt retains the reservatio
         if (action === 'like') stop.abort();
         return { clicked: true };
       }
-      assert.equal(command, 'confirm');
+      assert.equal(command, 'prompt');
       throw Object.assign(new Error('Unverified prompt'), { noClick: true });
     };
     const { send } = controls({ ...account, call }, options, stop.signal, noop, () => false);
     await assert.rejects(send({ ...entry, key, action }, { ...target, action }, []),
       action === 'like' ? { name: 'AbortError' } : /Unverified prompt/);
     assert.ok(data[key] && !data[key].confirmed);
+  }
+});
+
+test('unfollow waits read-only for a prompt and never retries a dispatch', async t => {
+  const data = fixture(t);
+  t.mock.method(globalThis, 'setTimeout', callback => queueMicrotask(callback));
+  for (const mode of ['ready', 'timeout', 'stop', 'stale']) {
+    const stop = new AbortController();
+    const calls = [];
+    const key = `owner:unfollow:${mode}`;
+    let probes = 0;
+    const call = async command => {
+      calls.push(command);
+      if (command === 'click' || command === 'confirm') return { clicked: true };
+      if (command === 'verify') return { confirmed: true };
+      assert.equal(command, 'prompt');
+      probes++;
+      if (mode === 'stop') stop.abort();
+      if (mode === 'stale' && probes === 2) throw new Error('The comparison is too old.');
+      return { ready: mode === 'ready' && probes === 4 };
+    };
+    const { send } = controls({ ...account, call }, options, stop.signal, noop, () => false);
+    const result = send({ ...entry, key, action: 'unfollow' },
+      { action: 'unfollow', author: mode, kind: 'following', followers: 1, following: 1, expires: Date.now() + 30000 }, []);
+    if (mode === 'ready') await result;
+    else await assert.rejects(result, mode === 'stop' ? { name: 'AbortError' } :
+      mode === 'stale' ? /comparison is too old/ : /prompt did not appear/);
+    assert.equal(calls.filter(command => command === 'click').length, 1);
+    assert.equal(calls.filter(command => command === 'confirm').length, mode === 'ready' ? 1 : 0);
+    assert.ok(data[key]);
+    assert.equal(!!data[key].confirmed, mode === 'ready');
+  }
+});
+
+test('list close waits for the owner route without repeating close', async t => {
+  fixture(t);
+  t.mock.method(globalThis, 'setTimeout', callback => queueMicrotask(callback));
+  const counts = { followers: 1, following: 0 };
+  for (const mode of ['ready', 'timeout', 'stop']) {
+    const stop = new AbortController();
+    const calls = [];
+    let probes = 0;
+    const call = async command => {
+      calls.push(command);
+      if (command === 'account') return { owner: 'owner', cleanup: true, counts };
+      if (command === 'open') return { count: 1 };
+      if (command === 'read') return { names: ['fan'], counts };
+      if (command === 'close') return { closed: true };
+      assert.equal(command, 'closed');
+      if (mode === 'stop') stop.abort();
+      return { closed: mode === 'ready' && ++probes === 4 };
+    };
+    const result = cleanup({ ...account, call, cleanup: true }, defaults, stop.signal, noop, () => false);
+    if (mode === 'ready') assert.equal((await result).follow.length, 1);
+    else await assert.rejects(result, mode === 'stop' ? { name: 'AbortError' } : /list did not close/);
+    assert.equal(calls.filter(command => command === 'close').length, 1);
   }
 });
 
@@ -255,6 +367,7 @@ test('Compare waits for missing controls and verifies both totals again after cl
       if (command === 'open') return { count: 1 };
       if (command === 'read') return { names: ['fan'], counts };
       if (command === 'close') return { closed: true };
+      if (command === 'closed') return { closed: true };
       assert.fail(`Unexpected ${command}`);
     };
     const profile = { ...account, call, counts: null, cleanup: true };
@@ -299,6 +412,7 @@ test('comparison follows a long scroll but never combines incomplete snapshots t
         return { moved: false, names: complete ? ['one', 'two'] : ['two'], counts };
       }
       if (command === 'close' && complete) return { closed: true };
+      if (command === 'closed' && complete) return { closed: true };
       assert.fail(`Unexpected ${command}`);
     };
     const result = cleanup({ ...account, call, cleanup: true }, defaults, new AbortController().signal, noop, () => false);
@@ -338,6 +452,7 @@ test('waiting to close a checked list cannot extend proof of absence for either 
         if (kind === absentFrom) time += 30000;
         return { closed: true };
       }
+      if (command === 'closed') return { closed: true };
       assert.fail(`Unexpected ${command} for ${action}`);
     };
     await assert.rejects(cleanup({ ...account, call, counts, cleanup: true }, defaults,
