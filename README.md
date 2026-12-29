@@ -1,92 +1,94 @@
-# Social Snoot · Instagram feed assistant
+# ScrollOtter
 
-This standalone Chrome side panel uses your signed-in Instagram account. Choose local rules, Apple Intelligence or a supported subscription through a local CLI. The extension requires no dashboard or API key.
+ScrollOtter is a Chrome side panel for reviewing your Instagram Home feed and comparing followers with accounts you follow. Start with **Rules only** to find relevant posts without spending AI tokens. You can also ask an optional AI provider for suggestions and edit the replies before posting.
 
-**Updating to 1.3:** run `./install.command` once to update the native helper, then reload the extension in `chrome://extensions` and reopen the side panel. Rules-only sessions and profile cleanup work without the helper.
+The extension uses your existing Instagram session. It runs on desktop Chrome 123+ on Windows, macOS and Linux. It needs no separate login, backend, API key or desktop helper for rules, review, activity or profile cleanup.
 
-**Already using the extension from its old folder?** Stop any session and close the panel. In `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and select `extension/` in this repository. Reload alone points to the old folder. Keep the existing installation until you have checked your settings and Activity: removing it can erase local history. The extension ID (`ljdhomolocjlndcipmacggficdfcneeo`) and installed helper are unchanged.
+**Start in preview.** Live actions change your Instagram account. Comments are public, and following a private account may send a request. Instagram can restrict accounts for automated activity. Check its [Terms of Use](https://help.instagram.com/581066165581870) before using live features. ScrollOtter is independent of Instagram and Meta.
 
-## Set up once
+## Install
 
-1. For AI, run `./install.command` from this repository's root on a Mac with macOS 26+ and Xcode Command Line Tools. Enable Apple Intelligence in System Settings if using the local model. Repeat installation when the Swift code changes.
-2. In Chrome, open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select `extension/` (the folder containing `manifest.json`). Pin **Social Snoot · Instagram** in the Extensions menu. After editing the extension, use **Reload** on that page.
-3. Click the extension and choose **Open Instagram Home** if disconnected. It reuses an open Home tab in this window. Sign in, use the English desktop feed, then choose **Reconnect** and check the handle. If Chrome is already on [Instagram Home](https://www.instagram.com/), the panel connects when opened.
+1. [Download the repository](https://github.com/viktorstiunovs/scrollotter/archive/refs/heads/main.zip) and extract it to a permanent folder. The ready-to-load extension is in `extension/`. If you have the smaller `scrollotter-2.0.0.zip` build, extract it and use the folder containing `manifest.json` directly.
+2. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select that folder. Pin **ScrollOtter** in Chrome’s Extensions menu.
+3. Open [Instagram Home](https://www.instagram.com/) in English and sign in. Click the otter icon. Select **Reconnect** if necessary, then check the `@handle` shown in the panel. Expand the readable-post count to see where the handle came from and which controls are available.
 
-The assistant checks the visible Profile link, the avatar in the navigation sidebar and the username beside **Switch**. Expand the readable-post count to see what it found. It waits briefly for navigation to load, checks the account again before each interaction and stops on conflicting identities. It never uses a remembered handle as proof of who is signed in.
-
-If it cannot identify one account, close open menus and widen Chrome or narrow the side panel until **Profile** appears, then select **Reconnect**. The Apple Intelligence test checks the local model separately from your Instagram connection.
-
-Earlier attempts still count, but only timestamps and targets are known for 1.0 attempts.
-
-## Choose a decision maker
-
-Select **Session → Decision maker**. Your choice is saved per Instagram account when you start a session or save settings. The panel checks local availability or sign-in. Expand the readable-post count to test an AI provider with a sample. Testing a cloud provider uses its allowance.
-
-- **Rules only** never calls a model. Choose Like or Save and set a positive creator or phrase filter in **Rules**. For a pet account try `pug, #puglife, pug puppy` and exclude `giveaway, sponsored`. This matches readable text, not the contents of a video. A creator list and a phrase list must both match when both are set.
-- **Apple Intelligence** is the default. Uses the Mac's on-device Foundation Models framework, with no cloud tokens.
-- **ChatGPT** uses [Codex CLI](https://developers.openai.com/codex/noninteractive/). Install a current version and run `codex login` with ChatGPT. `codex login status` must show ChatGPT, not an API key.
-- **Claude** uses [Claude Code](https://code.claude.com/docs/en/authentication). Install a current version and run `claude auth login` with your Claude account. Your plan and organization must allow non-interactive CLI use.
-
-Both CLI options are for this owner's local setup. The helper looks in `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. Sign in with the CLI itself; the extension never receives its credentials. Cloud modes send your instructions and up to 900 caption characters and 400 image-description characters to the selected service, including during preview. Usage limits and any additional usage billing depend on the plan. Unavailable providers stop the run; there is no automatic switch or API-key fallback.
-
-The extension checks audience rules, available controls, attempts, limits and cooldowns before asking AI. If nothing is eligible, it skips the model call. Running reviewed selections reuses the saved decisions.
+**Upgrading from Social Snoot:** Stop any session and close the panel. Update the files in the loaded `extension/` folder, then click **Reload** in `chrome://extensions`. If you moved the folder, use **Load unpacked** at its new location. Keep the existing installation until you have checked your settings and Activity. Removing the extension erases its local history. The ID `ljdhomolocjlndcipmacggficdfcneeo`, account storage keys and Mac helper protocol are unchanged. Reopen the panel, check your saved provider and grant desktop access if you use it.
 
 ## First preview
 
-1. Expand the readable-post count under your handle. **Test Apple Intelligence** runs a sample caption on your Mac without reading a post for the test or clicking Instagram controls.
-2. Check the available actions. These counts describe the currently loaded posts before filters and daily limits. If no posts are readable, wait for the feed to load, make sure the Profile link and post controls are visible, and **Reconnect**. Ambiguous controls, sponsored posts and your own posts are skipped.
-3. On **Session**, enter your interests, choose three posts and leave **Run live on Instagram** off. Select **Preview feed**. In **Review**, expand a caption or choose **Show in feed** to see the original. Turn off **Matches only** to see why other posts were skipped.
+1. In **Session**, leave **Rules only** selected. Enter a phrase such as `window light` or a hashtag such as `#shortfilm`. Or enter one or more creators. Use commas or new lines to separate entries. If you enter both lists, a post must match both.
+2. Leave **Like** selected, choose three posts and leave **Run live on Instagram** off. Select **Preview feed**. This scrolls the feed and simulates your limits. It sends no likes, saves, follows or comments.
+3. Open **Review**. Expand a caption or click **Show in feed** to see a post in context. Clear **Matches only** to inspect skipped posts and their reasons. **Discard** removes the saved review.
 
-## Run a session
+### Choose what to run
 
-Keep just one Instagram tab open for live runs. Reload after switching accounts and reconnect. Check the handle, replace the example interests with your topics and preferred tone, choose actions, then select 1–30 posts. Settings are saved for this handle when starting a session or choosing **Save settings** in Rules. Live mode resets after each session.
+- **Run selected actions live** immediately sends the actions checked in Review, even when automatic live mode is off. Check the totals and edit any comments first. ScrollOtter rechecks the post, available controls, filters and budgets, and reuses the decision without calling AI again.
+- **Start live session** runs a new automatic pass from your current feed position. Enable it explicitly in Session each time. Changes to settings clear live mode. Keep a single Instagram tab open and active throughout a live session.
+- **Pause** holds the next step. **Stop session** interrupts waits and prevents further dispatch. A click or provider request already sent can still complete. Check Instagram directly for a pending action, dialog or unsent draft before continuing.
 
-- **Preview feed** scrolls through posts without clicking engagement controls. In **Review**, use **All** or **None**, choose individual actions and edit comments. Check the action totals at the bottom. **Run … selected actions live** sends those choices immediately, even when automatic live mode is off. It rechecks controls, filters and budgets, skips changed or unloaded posts and does not ask AI again.
-- **Returning to a review:** Reopen the panel on the same tab and Instagram account within 30 minutes of the first suggestion. **Reconnect** if needed, then open **Review**. Only matching posts, selections and edits are restored. Live mode never resumes automatically. Choose **Discard** to clear the review. A new preview replaces it as suggestions arrive; completing a run also clears the previous review.
-- **Run live on Instagram** → **Start live session** starts a fresh automatic pass from your current position. It can like, save, follow or request to follow, and submit public comments. **Save** bookmarks a matching post using Instagram's own control. Instagram can restrict accounts for automated activity.
-- **Pause** takes effect after the current step. Keep the tab active and choose **Resume** to continue. **Stop session** interrupts waits; a click already sent cannot be recalled. If an Instagram prompt appears or a result is unclear, check Instagram directly, including any unsent draft. The assistant does not dismiss prompts or retry uncertain sends. It checks visible UI, not server-side delivery.
+Suggestions, choices and edits can be restored in the same Chrome tab and Instagram account for 30 minutes from the first suggestion. A new preview replaces the review as matches arrive. A completed live run clears the old review. Closing the panel stops the run; reopening it never resumes live actions.
 
-The model sees caption snippets and image alt text, not video, audio or pixels. It skips posts without readable context. Comments require a caption and an empty inline field. The assistant skips commenting when it sees collapsed comments, a visible comment by you or a previously attempted identical comment. Edited comments must be 6–180 characters on one line without links, tags or mentions. Follows require the author's **Follow** button on that post.
+## Rules and limits
 
-The extension uses the English desktop home feed. Changes to Instagram's markup can make a post unreadable. It does not open profiles or comment dialogs to find missing controls.
+Regular settings are saved for the verified handle when you start a feed session or choose **Rules → Save settings**. They also apply when you run a reviewed selection.
 
-## Rules and activity
+- **Audience:** Creator handles match exactly. Phrases match caption text or an image description, ignoring case. You can require every included phrase and match complete words or hashtags. Exclusions take priority. An age filter skips undated posts. **One post per creator** still permits several actions on that one post.
+- **Like threshold:** Skip posts at or above the specified total. When enabled, hidden, conflicting and rounded counts also skip the post. Zero turns the filter off.
+- **Daily limits:** Attempts count even if the outcome is uncertain. Zero disables the action. The counters reset at local midnight. Comment cooldowns use rolling 24-hour days per creator.
+- **Pacing:** The minimum gap applies between live actions across sessions. Extra wait varies the gap up to the displayed maximum. Verification and pauses can take longer.
+- **Working days and hours:** Local time, including the start and excluding the end. Equal times allow the whole day. Monday 22:00–06:00 includes early Tuesday. These controls never schedule an automatic run.
+- **Maximum AI requests:** Caps post decisions per preview or automatic live pass. Zero prevents model calls for that pass. ScrollOtter checks filters, eligible controls, attempts and limits before requesting a decision. Rules, reviewed actions and cleanup use zero model requests.
+- **Transfer or reset settings:** Export a private JSON file with filters, AI instructions, action choices and limits. It excludes the account binding, provider, activity, reviews and live consent. Imports accept complete ScrollOtter version 1 settings files up to 64 KiB. Imports, resets and legacy preferences are staged in Rules only. You can preview them, **Save settings** to keep them or **Reconnect** to undo. Save explicitly before using them live.
 
-- **Daily limits** count attempts by action, including unconfirmed attempts. Zero disables an action. Counts reset at local midnight. Preview simulates the available budget without consuming it. The minimum gap applies between live actions across sessions.
-- **Extra wait** adds a random amount between zero and the configured maximum. A 10-second minimum plus 5 extra seconds gives a 10–15 second spacing target; verification, pauses or slow pages may take longer. Set extra wait to zero for a fixed minimum.
-- **Skip posts at this many likes** skips posts at or above the threshold, including videos. With this enabled, hidden or rounded counts also skip the post. Zero disables the filter.
-- **Days between comments per creator** uses rolling 24-hour days for the signed-in account. Confirmed and uncertain comment attempts count, as do earlier suggestions during the same preview. Other actions remain eligible. Only this extension's recorded history is available; manual comments on other posts are unknown.
-- **Working hours** apply to manual starts and ongoing runs. The start is inclusive and the end exclusive. For example, 22:00 to 06:00 spans midnight. Matching start and end times allow all day. Nothing starts automatically when the window opens.
-- **Audience** supports exact handles, case-insensitive phrases and hashtags, and post age. A creator list restricts the feed to those handles. A phrase list matches any substring of the readable caption or image description. Exclusions take precedence. An age filter skips undated posts. **One post per creator** allows multiple actions on one post but skips more posts by that creator in this session.
-- **Activity** shows remaining limits and the latest 100 matching attempts. Filter by action or unconfirmed status. **Export CSV** downloads every matching record, including comment text, with UTC timestamps.
+## Optional AI
+
+Choose **Session → Decision maker**. Expand the readable-post count to test a ready provider with a sample caption. Cloud tests use your subscription allowance. There is no automatic provider switch.
+
+- **Chrome AI:** On supported devices, Chrome’s [Prompt API](https://developer.chrome.com/docs/ai/prompt-api) uses Gemini Nano on the device. Extension support starts with Chrome 138. Availability depends on Chrome, hardware, language, storage and organizational policy. **Set up Chrome AI** can start a model download of several GB. The extension checks availability first and requests setup only from that button.
+- **Apple Intelligence:** On a supported Mac with macOS 26+, Apple Intelligence enabled and Xcode Command Line Tools installed, run `./install.command` from this repository. This compiles the Swift helper. Existing installations can keep using it. The installer preserves an existing compatible Chrome registration.
+- **ChatGPT or Claude:** Follow the [desktop bridge instructions](native/README.md) for your operating system. Install [Codex CLI](https://developers.openai.com/codex/noninteractive/) or [Claude Code](https://code.claude.com/docs/en/authentication) and sign in with `codex login` or `claude auth login`. Your plan and organization must allow the CLI use. The Mac Swift helper also supports these providers.
+
+Desktop options require **Allow desktop access** before Chrome can contact the helper. **Remove desktop access** revokes the extension-wide permission. The helper uses the selected CLI’s own sign-in. It rejects API-key sign-in. Service limits and any extra usage charges depend on your plan.
+
+Rules only supports Like and Save. AI also offers optional Follow and Comment. Comments require a caption and an empty inline comment field. ScrollOtter skips visible existing replies by you, collapsed comment threads and repeated comment text in its history. Edited comments must be 6–180 characters on one line without links, tags or mentions.
 
 ## Profile cleanup
 
-1. With only one Instagram tab open, choose **Open my profile for cleanup** under **Session**. When your own profile shows **Edit profile**, select **Reconnect**.
-2. Select **Compare followers and following**. The assistant opens and scrolls both lists without using AI or changing relationships. Keep the tab active. It needs exact totals and complete readable lists. If Instagram hides accounts, mixes suggestions into the list or unloads earlier rows, the comparison may stop.
-3. Review **Not following you back**, **Followers you don’t follow** or **Mutual follows**. Nothing is selected initially. Choose accounts individually or use **Select up to limit**. Names in **Skip these creators** are protected.
-4. The live button runs only the selected follow-backs or unfollows. It rechecks both lists first. A follow-back can send a request. Unfollowing requires a confirmation dialog naming the target. Missing or unexpected evidence stops the batch. Close open dialogs and reconnect before starting over.
+1. With one Instagram tab open, choose **Open my profile for cleanup**. When **Edit profile** is visible, select **Reconnect**.
+2. Select **Compare followers and following**. ScrollOtter opens both lists, checks exact totals and compares readable handles. This makes no relationship changes.
+3. Review **Not following you back**, **Followers you don’t follow** or **Mutual follows**. Select individual accounts or choose **Select up to limit**. Filtering clears the selection. Creators listed in **Skip these creators** are protected.
+4. The live button runs only the selected follow-backs or unfollows. Both lists are rechecked for each target after pacing. An unfollow requires a confirmation dialog naming the target. ScrollOtter stops if the lists disagree, either list is incomplete, or 30 seconds have passed since checking the list the person was absent from. Close any remaining dialog and reconnect before starting over.
 
-Follow-backs share the feed's follow limit. Unfollows have a separate daily limit. Both use working hours, spacing, pause/stop and Activity. Comparison results are temporary. Attempts are retained per action and handle, so even an uncertain attempt cannot be repeated automatically. The comparison is a snapshot: changes between reads may not be visible immediately.
+Follow-backs share the feed’s daily follow limit. Unfollows have a separate limit. Both respect your working hours, pacing and attempt history. The comparison is a snapshot. Instagram can delay updates, hide accounts or unload rows. Incomplete lists cannot be used for cleanup.
 
-## Local state and checks
+## Privacy and activity
 
-Chrome session storage holds the review's readable post text, AI suggestions, edits and selections. Expired reviews cannot be run or restored and are cleaned up on reconnect. Restarting Chrome or reloading the extension clears session storage.
+- **Chrome permissions:** `sidePanel` displays the controls, `scripting` reads and interacts with the active Instagram page, and `storage` keeps local data. Site access is restricted to `https://www.instagram.com/*`. `nativeMessaging` is optional. There is no ScrollOtter analytics endpoint or account server.
+- **Chrome local storage:** Per-handle preferences and attempts, including creator, post ID, time, outcome and attempted comment text. A reservation is written before dispatch. It stays recorded if delivery is uncertain, so that target and action will not be retried automatically. Activity shows the latest 100 matching attempts. Filter by action, creator or date, then **Export CSV** for all matching records. Timestamps in the export are UTC.
+- **Chrome session storage:** Reviewed post text, decisions, edits and selections. Expired reviews cannot be run or restored and are cleaned up on reconnect. Restarting Chrome or reloading the extension clears session storage. Comparison lists stay in the open panel.
+- **AI inputs:** An eligible post can include up to 500 characters of your instructions, 900 of caption and 400 of image description. No image, video or audio files are sent. Chrome AI and Apple Intelligence process the text locally. Codex and Claude send it to their respective services, including in previews. Captions, instructions and exported files can contain names and other personal data. Keep them private.
+- **Removal:** Export anything you need first. Removing ScrollOtter in Chrome deletes extension storage, including duplicate protection. Remove the [Go bridge](native/README.md) separately if installed. For a standalone Mac helper, remove its Chrome registration only after checking that it points to `~/Library/Application Support/Social Snoot/Instagram/assistant`, then remove that executable.
 
-Chrome local storage holds per-handle preferences and attempts, including creator, post ID, action, time, outcome and attempted comment text. An attempt is recorded before dispatch and released if the extension knows no click occurred. An uncertain result stays recorded to prevent repeats. Preview does not add attempts. Changing Chrome profiles or removing the extension loses this history. The helper doesn't read credentials or cookies; Chrome starts it for one decision and it exits.
+## Troubleshooting
 
-To uninstall, remove the extension in Chrome, then delete `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/net.socialsnoot.instagram.json` and `~/Library/Application Support/Social Snoot/Instagram/assistant`.
+- **Cannot identify your account:** Open the English Home feed, close dialogs and allow navigation to load. Widen the browser or narrow the panel until the Profile label or the username beside **Switch** is visible, then reconnect. A nearby unlabeled avatar cannot prove who is signed in. Conflicting account evidence stops the session.
+- **No readable posts:** Scroll to a normal Home post with a visible author, post link and action controls. Reconnect for updated counts. Sponsored, duplicate, ambiguous and own posts are skipped. Instagram layout changes can make controls unreadable.
+- **Provider unavailable:** Check the selected provider, permission, helper and CLI sign-in. Try the sample test or choose Rules only. No helper is needed for profile cleanup.
+- **Unconfirmed action:** Check Instagram before taking any manual action. “Observed” means the expected state persisted on screen. Only Instagram can confirm server-side delivery.
 
-## Development checks
+## Development
 
-Use Node.js 22+ from this repository's root. `npm test` runs the offline rules and recovery tests without installing dependencies.
-
-For the browser check, install the native helper first, then run:
+The strict TypeScript source is in `src/`. Generated ES modules are committed in `extension/` so a fresh checkout loads directly. Edit TypeScript, run the build and commit its output. Use Node.js 22+ for development:
 
 ```sh
-npm ci
-./node_modules/.bin/playwright install chromium
+npm ci --ignore-scripts --no-audit --no-fund
+npm run typecheck
+npm test
+node node_modules/playwright/cli.js install chromium
 npm run test:browser
+npm run package
 ```
 
-The browser check uses a fresh profile, intercepts Instagram with a synthetic feed, checks a real local AI preview, then uses fixed model answers to test browser actions.
+`npm run build` emits JavaScript. `npm run icons` renders the four Chrome icons from `artwork/otter.svg` with Playwright. Packaging verifies the extension ID, permissions, runtime paths and version, and writes a deterministic, runtime-only ZIP in `dist/`. The [checks workflow](.github/workflows/check.yml) rebuilds the extension and tests the extracted archive on Windows, macOS and Linux.
+
+The browser suite uses a disposable Chromium profile, intercepted Instagram fixtures and simulated providers. It does not check live Instagram markup or real subscriptions. `npm run test:native` is a separate, optional Apple Intelligence check with a synthetic caption on a configured Mac. See [native checks](native/README.md) for Go tests. No part of the browser suite requires a personal login.
