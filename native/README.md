@@ -1,3 +1,5 @@
+[← ScrollOtter](../README.md) · [AI setup](../docs/ai.md)
+
 # ScrollOtter desktop AI bridge
 
 This is a separate, per-user bridge for the existing extension ID
@@ -58,6 +60,8 @@ Intelligence. To revert, run the bridge's `uninstall` and restore your backup
 to its original filename. Do not overwrite another registration if it has
 changed in the meantime.
 
+## Chrome registration locations
+
 The manifest is installed at:
 
 * macOS: `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/net.socialsnoot.instagram.json`
@@ -65,6 +69,8 @@ The manifest is installed at:
 * Windows: `%USERPROFILE%\AppData\Local\ScrollOtter\net.socialsnoot.instagram.json`,
   registered at
   `HKCU\Software\Google\Chrome\NativeMessagingHosts\net.socialsnoot.instagram`.
+
+## Remove the bridge
 
 Run the same binary at the same path with `uninstall` to remove its matching
 manifest and, on Windows, its matching registry default value. It refuses to
