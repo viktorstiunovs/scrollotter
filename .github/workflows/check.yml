@@ -80,3 +80,11 @@ jobs:
           name: scrollotter-chrome
           path: dist/scrollotter-*.zip
           if-no-files-found: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: scrollotter-chrome
+          path: dist/downloaded
+      - name: Compare the downloaded ZIP with the tested package
+        if: runner.os == 'Linux'
+        run: cmp dist/scrollotter-*.zip dist/downloaded/scrollotter-*.zip
