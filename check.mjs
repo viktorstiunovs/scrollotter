@@ -89,6 +89,66 @@ try {
   assert.match(await panel.locator('#aiResult').textContent(), /Local AI is ready/);
   assert.deepEqual(await actions(), []);
   await screenshot('readiness');
+  // The compact desktop rail uses ordinary divs, with no visible "Profile" label.
+  await feed.evaluate(() => {
+    document.querySelector('nav').outerHTML = `
+      <div><div>
+        <div><a href="/"><svg aria-label="Home"></svg></a></div>
+        <div><a href="/reels/"><svg aria-label="Reels"></svg></a></div>
+        <div><a href="/direct/inbox/"><svg aria-label="Messages"></svg></a></div>
+        <div><a id="avatar" href="/Owner.Name/"><img width="24" height="24" alt="Owner.Name's profile picture"></a></div>
+      </div>
+      <aside><a href="/suggestion/"><img alt="suggestion's profile picture"></a></aside>
+      <nav aria-label="Stories"><a href="/decoy/"><img alt="decoy's profile picture"></a></nav></div>`;
+    document.querySelector('main').insertAdjacentHTML('afterbegin',
+      `<a href="/story/"><img alt="story's profile picture"></a>`);
+  });
+  const accountCheck = () => panel.evaluate(async () => {
+    const { connect } = await import('./session.js');
+    return (await connect()).owner;
+  });
+  assert.equal(await accountCheck(), 'owner.name');
+  await feed.locator('#avatar').evaluate((link) => {
+    link.style.display = 'contents';
+    link.firstChild.alt = '';
+  });
+  assert.equal(await accountCheck(), 'owner.name');
+  await feed.locator('#avatar').evaluate((link) => {
+    const other = link.cloneNode(true);
+    other.id = 'other';
+    other.href = '/other/';
+    link.after(other);
+  });
+  await assert.rejects(accountCheck(), /multiple|more than one/i);
+  await feed.locator('#avatar, #other').evaluateAll((links) => links.forEach((link) => link.remove()));
+  await assert.rejects(accountCheck(), /Cannot identify/);
+  // Instagram can mount the account row after the panel has opened.
+  await click('connect');
+  await panel.getByText('Checking account…').waitFor();
+  await feed.evaluate(() => {
+    document.querySelector('main').insertAdjacentHTML('afterbegin', `
+      <div id="self">
+        <a href="/owner/"><img alt="owner's profile picture"></a>
+        <a href="/owner/">@Owner</a><div><button>Switch</button></div>
+      </div>`);
+  });
+  await panel.locator('#start:enabled').waitFor({ timeout: 5000 });
+  assert.equal(await panel.locator('#account').innerText(), '@owner');
+  assert.match(await panel.locator('#controls').textContent(), /account switcher/);
+  await feed.locator('#self img').evaluate((img) => { img.alt = "old_account's profile picture"; });
+  await assert.rejects(accountCheck(), /multiple/i);
+  await feed.locator('#self img').evaluate((img) => { img.alt = "owner's profile picture"; });
+  await feed.evaluate(() => {
+    document.querySelector('a[href="/reels/"]').parentElement.insertAdjacentHTML('afterend',
+      `<div role="link"><img alt="Other’s profile picture"></div>`);
+  });
+  await assert.rejects(accountCheck(), /multiple/i);
+  await feed.locator('#self').evaluate((row) => row.remove());
+  assert.equal(await accountCheck(), 'other');
+  assert.match(await finish(), /account changed/);
+  assert.ok(await panel.isVisible('#setup'));
+  assert.deepEqual(await actions(), []);
+  await feed.reload();
   await feed.evaluate(() => {
     document.querySelector('nav a').innerHTML = '<img alt="Profile">';
     const article = document.querySelector('article');

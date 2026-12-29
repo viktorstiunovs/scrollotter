@@ -8,13 +8,21 @@ export async function connect() {
   }
   const target = { tabId: tab.id };
   async function call(command, args = {}) {
-    const [frame] = await chrome.scripting.executeScript({ target, func: feed, args: [command, args] });
-    if (!frame?.result) throw new Error('Feed unavailable. Reload Instagram and reconnect.');
-    if (frame.result.error) {
-      throw Object.assign(new Error(frame.result.error), { noClick: frame.result.noClick === true });
+    for (let attempt = 0; ; attempt++) {
+      const [frame] = await chrome.scripting.executeScript({ target, func: feed, args: [command, args] });
+      if (!frame?.result) throw new Error('Feed unavailable. Reload Instagram and reconnect.');
+      target.documentIds = [frame.documentId];
+      const result = frame.result;
+      if (!result.error) return result;
+      // Instagram loads navigation asynchronously. Only initial identification
+      // may wait for it; never retry an action or a missing identity mid-run.
+      if (command !== 'account' || !result.waitingForProfile || attempt === 6) {
+        throw Object.assign(new Error(result.error), {
+          noClick: result.noClick === true, identityError: result.identityError === true,
+        });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
     }
-    target.documentIds = [frame.documentId];
-    return frame.result;
   }
   const account = await call('account');
   return { ...account, call, tabId: tab.id };

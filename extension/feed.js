@@ -4,7 +4,7 @@ export function feed(command, args) {
   const all = (root, selector) => [...root.querySelectorAll(selector)];
   const shown = (el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
   const only = (items) => (items.length === 1 ? items[0] : null);
-  const text = (el) => el.innerText.trim();
+  const text = (el) => (el.innerText ?? el.textContent).trim();
   const buttons = (root) => all(root, 'button, [role="button"]').filter(shown);
   const enabled = (el) => el && !el.matches(':disabled, [aria-disabled="true"]');
   const path = (link) => (link.origin === location.origin ? link.pathname : '');
@@ -22,16 +22,89 @@ export function feed(command, args) {
     return error('Check the Instagram prompt or error before continuing.');
   }
 
-  const accounts = all(document, 'a[href]').filter((a) =>
-    shown(a) && !a.closest('article, [role="article"], main, [role="main"]') && handle(a) &&
-    (text(a) === 'Profile' || a.getAttribute('aria-label') === 'Profile' || a.title === 'Profile' ||
-      a.querySelector('img[alt="Profile"], svg[aria-label="Profile"]') ||
-      a.querySelector('img[alt*="profile picture" i]')?.alt.toLowerCase() === `${handle(a)}'s profile picture` &&
-      a.closest('nav, [role="navigation"]'))
-  ).map(handle);
-  const owner = only([...new Set(accounts)]);
-  if (!owner) return error('Cannot identify the account. Use the English Instagram home feed with the Profile link visible.');
-  if (command !== 'account' && args.owner !== owner) return error('Instagram account changed. Start a new session.');
+  const postArea = 'article, [role="article"]';
+  const pageArea = 'main, [role="main"]';
+  const landmark = 'nav, [role="navigation"], aside, [role="complementary"], header, footer';
+  const localGroup = (el) => el && el !== document.body && !el.matches(pageArea) &&
+    !el.querySelector(`${postArea}, ${pageArea}`);
+  const accounts = new Set();
+  const sources = new Set();
+  function identify(name, source) {
+    accounts.add(name);
+    sources.add(source);
+  }
+  const profileName = (a) => {
+    const name = handle(a);
+    return ['reels', 'explore', 'direct', 'stories', 'accounts'].includes(name) ? undefined : name;
+  };
+  // Instagram can render its sidebar as plain divs. Require two different
+  // visible destinations, not two copies of one icon or a page-wide wrapper.
+  const markers = new Map();
+  for (const el of all(document, 'a[href], svg[aria-label]')) {
+    if (el.closest(postArea)) continue;
+    const route = el.matches('a')
+      ? (el.getAttribute('href') === '/' ? 'home' : path(el).replace(/^\/|\/$/g, ''))
+      : el.getAttribute('aria-label').toLowerCase();
+    const name = ['direct/inbox', 'messenger'].includes(route) ? 'messages' : route;
+    if (['reels', 'messages', 'explore', 'home'].includes(name) && shown(el)) markers.set(el, name);
+  }
+  function inRail(link) {
+    const region = link.closest(landmark);
+    const destinations = new Set();
+    for (let group = link.parentElement; localGroup(group); group = group.parentElement) {
+      for (const [el, name] of markers) {
+        if (group.contains(el) && el.closest(landmark) === region) destinations.add(name);
+      }
+      if (destinations.size >= 2) return true;
+    }
+    return false;
+  }
+  const avatarName = (img) => img?.alt.trim().match(/^@?([\w.]{1,30})['’]s profile picture$/i)?.[1].toLowerCase();
+  for (const link of all(document, 'a[href]')) {
+    const name = profileName(link);
+    if (!name || link.closest(postArea)) continue;
+    const avatar = all(link, 'img').find(shown);
+    if (!shown(link) && !avatar) continue;
+    const labeled = text(link) === 'Profile' || link.getAttribute('aria-label') === 'Profile' ||
+      link.title === 'Profile' || avatar?.alt === 'Profile' || all(link, '[aria-label="Profile"]').some(shown);
+    const pictured = avatarName(avatar);
+    if (labeled && (!link.closest(pageArea) || link.closest('nav, [role="navigation"]'))) identify(name, 'Profile link');
+    else if (avatar && inRail(link)) identify(name, 'sidebar avatar');
+    else continue;
+    if (pictured) accounts.add(pictured);
+  }
+  for (const img of all(document, '[role="link"] img[alt], [role="button"] img[alt]')) {
+    const name = avatarName(img);
+    if (name && !img.closest(`a, ${postArea}`) && shown(img) && inRail(img)) identify(name, 'sidebar avatar');
+  }
+  // The desktop account row can be inside main. Only its own username link
+  // counts, never another profile in the suggestions or stories below.
+  for (const button of all(document, 'button, [role="button"]')) {
+    if (button.closest(postArea) || !shown(button) ||
+        !/^Switch( accounts)?$/i.test(text(button) || button.getAttribute('aria-label'))) continue;
+    for (let row = button.parentElement; localGroup(row); row = row.parentElement) {
+      const links = all(row, 'a[href]').filter(shown);
+      if (!links.length) continue;
+      const name = profileName(links[0]);
+      if (name && links.every((link) => profileName(link) === name) && buttons(row).length === 1 &&
+          links.some((link) => text(link).toLowerCase().replace(/^@/, '') === name)) {
+        identify(name, 'account switcher');
+        for (const img of all(row, 'a img[alt]').filter(shown)) {
+          const pictured = avatarName(img);
+          if (pictured) accounts.add(pictured);
+        }
+      }
+      break;
+    }
+  }
+  const identityError = (message) => ({ ...error(message), identityError: true });
+  if (accounts.size > 1) return identityError('Found multiple accounts. Close open menus, refresh Instagram and reconnect.');
+  const owner = only([...accounts]);
+  if (!owner) return {
+    ...identityError('Cannot identify the account. Widen Instagram until Profile appears in the sidebar, then reconnect.'),
+    waitingForProfile: true,
+  };
+  if (command !== 'account' && args.owner !== owner) return identityError('Instagram account changed. Start a new session.');
 
   // Some layouts put the accessible name on the button instead of its SVG.
   // A nested icon and button with the same label count as one control.
@@ -116,7 +189,7 @@ export function feed(command, args) {
     for (const action of ['like', 'save', 'follow', 'comment']) {
       counts[action] = readable.filter(({ post }) => post[action] && (action !== 'comment' || post.caption)).length;
     }
-    return { owner, loaded: articles.length, readable: readable.length, counts };
+    return { owner, sources: [...sources], loaded: articles.length, readable: readable.length, counts };
   }
   if (!articles.length && command !== 'locate') return error('No posts found. Wait for the home feed to load and try again.');
   if (command === 'next') {

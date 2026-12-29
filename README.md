@@ -10,6 +10,10 @@ This standalone Chrome side panel uses your existing signed-in Instagram account
 2. In Chrome, open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select `extension/` (the folder containing `manifest.json`). Pin **Social Snoot · Instagram** in the Extensions menu. After editing the extension, use **Reload** on that page.
 3. Click the extension and choose **Open Instagram Home** if disconnected. It reuses an open Home tab in this window. Sign in, use the English desktop feed, then choose **Reconnect** and check the handle. If Chrome is already on [Instagram Home](https://www.instagram.com/), the panel connects when opened.
 
+The assistant checks the visible Profile link, the avatar in the navigation sidebar and the username beside **Switch**. Expand the readable-post count to see what it found. It waits briefly for navigation to load, checks the account again before each interaction and stops on conflicting identities. It never uses a remembered handle as proof of who is signed in.
+
+If it cannot identify one account, close open menus and widen Chrome or narrow the side panel until **Profile** appears, then select **Reconnect**. The Apple Intelligence test checks the local model separately from your Instagram connection.
+
 Earlier attempts still count, but only timestamps and targets are known for 1.0 attempts.
 
 ## First preview

@@ -327,11 +327,13 @@ async function attach() {
     }
     connection = account;
     byId('account').textContent = `@${connection.owner}`;
-    byId('readiness').textContent = `${account.readable} of ${account.loaded} loaded ${account.loaded === 1 ? 'post' : 'posts'} readable`;
-    byId('controls').textContent = account.readable
-      ? `Available before filters: ${actions.map((action) => `${account.counts[action]} ${action}`).join(' · ')}. Reconnect to refresh.`
+    const { readable, loaded, counts, sources } = currentAccount;
+    byId('readiness').textContent = `${readable} of ${loaded} loaded ${loaded === 1 ? 'post' : 'posts'} readable`;
+    const available = readable
+      ? `Available before filters: ${actions.map((action) => `${counts[action]} ${action}`).join(' · ')}. Reconnect to refresh.`
       : 'Wait for posts to load. Check that captions, post links and controls are visible, then reconnect.';
-    byId('checks').open = !account.readable;
+    byId('controls').textContent = `Account identified by ${sources.join(' and ')}. ${available}`;
+    byId('checks').open = !readable;
     document.querySelector('nav').hidden = form.hidden = false;
     for (const button of nav) button.disabled = false;
     byId('settings').disabled = start.disabled = false;
@@ -483,7 +485,7 @@ async function begin(reviewed) {
     });
   } catch (error) {
     const stopped = session.signal.aborted;
-    if (options.live && !stopped) disconnect();
+    if ((options.live || error.identityError) && !stopped) disconnect();
     status(stopped
       ? 'Stopped. Check Instagram for any pending action or unsent draft.'
       : error.message, true);
