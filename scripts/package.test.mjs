@@ -20,7 +20,7 @@ async function fixture(t) {
   await put('package.json', JSON.stringify({ name: 'scrollotter', version: '2.0.0' }));
   await put('extension/manifest.json', JSON.stringify(manifest));
   for (const path of ['src/panel.ts', 'src/worker.ts', 'src/nested/util.ts',
-    'src/types.d.ts', 'extension/panel.html', 'extension/panel.css',
+    'src/types.d.ts', 'extension/panel.html', 'extension/desktop.html', 'extension/panel.css',
     'extension/panel.js', 'extension/worker.js', 'extension/nested/util.js',
     'extension/icons/icon.png', 'extension/secret.js', 'extension/panel.js.map']) {
     await put(path, path);
@@ -36,7 +36,7 @@ test('archive is deterministic and contains only runtime assets at root', async 
   assert.deepEqual(await readFile(await packageExtension(root)), first);
   assert.equal(path, join(root, 'dist/scrollotter-2.0.0.zip'));
   const files = unzipSync(first);
-  assert.deepEqual(Object.keys(files), ['icons/icon.png', 'manifest.json', 'nested/util.js',
+  assert.deepEqual(Object.keys(files), ['desktop.html', 'icons/icon.png', 'manifest.json', 'nested/util.js',
     'panel.css', 'panel.html', 'panel.js', 'worker.js']);
   assert.equal(JSON.parse(Buffer.from(files['manifest.json']).toString()).version, '2.0.0');
 });

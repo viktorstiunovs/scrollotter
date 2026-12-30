@@ -90,6 +90,11 @@ try {
   await feed.goto('https://www.instagram.com/');
   const panel = await context.newPage();
   await panel.addInitScript((reply) => {
+    // The panel opened before the grant. Only a fresh extension document has the method.
+    if (window !== top) {
+      if (location.pathname === '/desktop.html') chrome.runtime.sendNativeMessage = parent.nativeReply;
+      return;
+    }
     let granted = false;
     chrome.permissions.contains = async () => granted;
     window.allowPermission = false;
@@ -110,9 +115,10 @@ try {
       },
     };
     window.nativeCalls = [];
-    chrome.runtime.sendNativeMessage = async (_, data) => {
+    window.nativeReply = async (_, data) => {
       window.nativeCalls.push(data);
-      return data.probe ? { ready: true } : reply;
+      if (data.probe) return { ready: true };
+      return data.provider === 'apple' ? reply : { provider: data.provider, decision: reply };
     };
   }, decision);
   await panel.goto('chrome-extension://ljdhomolocjlndcipmacggficdfcneeo/panel.html');
@@ -323,19 +329,35 @@ try {
   await click('connect');
   await panel.locator('#start:enabled').waitFor();
   assert.equal(await panel.inputValue('#provider'), 'apple');
+  await panel.selectOption('#provider', 'codex');
+  await panel.fill('#interests', 'Unsaved lighting preferences');
   await panel.getByText('Allow desktop access to check the helper on this computer.').waitFor();
   await click('setupProvider');
   await panel.getByText(/Desktop access declined/).waitFor();
   assert.deepEqual(await panel.evaluate(() => window.nativeCalls), []);
   await panel.evaluate(() => { window.allowPermission = true; });
   await click('setupProvider');
-  await panel.getByText('Apple Intelligence is ready.').waitFor();
+  await panel.getByText('Signed in on this computer').waitFor();
+  assert.equal(await panel.evaluate(() => typeof chrome.runtime.sendNativeMessage), 'undefined');
+  assert.ok(await panel.isVisible('#revoke'));
+  await click('readiness');
+  await click('testAI');
+  await panel.getByText(/ChatGPT is ready. Sample result/).waitFor();
   await click('revoke');
   await panel.getByText('Allow desktop access to check the helper on this computer.').waitFor();
   assert.equal(await panel.evaluate(() => chrome.permissions.contains({ permissions: ['nativeMessaging'] })), false);
+  assert.ok(await panel.isHidden('#testAI'));
   await click('setupProvider');
+  await panel.getByText('Signed in on this computer').waitFor();
+  assert.equal(await panel.inputValue('#interests'), 'Unsaved lighting preferences');
+  assert.equal(await panel.isChecked('#live'), false);
+  assert.deepEqual(await panel.evaluate(() => nativeCalls.map(data => [data.provider, !!data.probe])),
+    [['codex', true], ['codex', false], ['codex', true]]);
+  assert.equal(await panel.locator('iframe').count(), 0);
+  await panel.evaluate(() => { chrome.runtime.sendNativeMessage = window.nativeReply; });
+  await panel.selectOption('#provider', 'apple');
+  await panel.fill('#interests', 'Practical filmmaking');
   await panel.getByText('Apple Intelligence is ready.').waitFor();
-  await click('readiness');
   await click('testAI');
   await panel.locator('#testAI:enabled').waitFor();
   assert.match(await panel.locator('#aiResult').textContent(), /Local AI is ready/);

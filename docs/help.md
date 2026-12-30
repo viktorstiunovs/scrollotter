@@ -64,6 +64,8 @@ Check Instagram directly before trying anything manually. **Unconfirmed** can me
 
 ## An AI provider is unavailable
 
+**`chrome.runtime.sendNativeMessage is not a function`** means the panel opened before Chrome made desktop messaging available. [Update ScrollOtter](#update-scrollotter) to 2.0.5 or later. If you need a quick fix, save your settings, close the panel and reopen it. Select the same provider again. You can leave desktop access enabled.
+
 Check the selected provider in **Session**, then follow the [provider setup and test steps](ai.md#choose-and-check-a-provider). You can switch to **Rules only · no AI** for feed previews. Profile comparison works without a provider or desktop helper.
 
 For removal instructions, see [Uninstall ScrollOtter](privacy.md#uninstall-scrollotter).

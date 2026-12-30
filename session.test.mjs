@@ -550,6 +550,40 @@ test('pausing during model setup or permission checks prevents a later request',
   }
 });
 
+test('pause during desktop recovery defers the request and its budget until resume', async t => {
+  fixture(t);
+  chrome.permissions = { contains: async () => true };
+  chrome.runtime = {};
+  const sendNativeMessage = t.mock.fn(async () => ({ provider: 'codex', decision }));
+  const remove = t.mock.fn();
+  const opening = Promise.withResolvers();
+  globalThis.document = {
+    createElement: () => ({ contentWindow: { chrome: { runtime: { sendNativeMessage } } }, remove }),
+    body: { appendChild: opening.resolve },
+  };
+  t.after(() => { delete globalThis.document; });
+  let paused = false;
+  const messages = [];
+  const status = text => {
+    if (text.startsWith('Paused')) {
+      assert.equal(sendNativeMessage.mock.callCount(), 0);
+      assert.deepEqual(messages, []);
+      paused = false;
+    }
+    if (text.includes('AI request')) messages.push(text);
+  };
+  const pending = run({ ...account, call: async () => ({ post }) }, { ...options, provider: 'codex', live: false, aiLimit: 1 },
+    new AbortController().signal, () => noop, status, () => paused);
+  const frame = await opening.promise;
+  paused = true;
+  frame.onload();
+  assert.match(await pending, /1 AI request/);
+  assert.equal(paused, false);
+  assert.deepEqual(messages, ['Checking @creator · AI request 1 of 1']);
+  assert.equal(sendNativeMessage.mock.callCount(), 1);
+  assert.equal(remove.mock.callCount(), 1);
+});
+
 test('a later discard waits for pending edits and malformed or repeated review items never restore', async t => {
   fixture(t);
   const actions = [];

@@ -4,7 +4,7 @@
 </h1>
 
 <p align="center">
-  <strong>WORK IN PROGRESS</strong> &nbsp;·&nbsp; Version 2.0.4
+  <strong>WORK IN PROGRESS</strong> &nbsp;·&nbsp; Version 2.0.5
 </p>
 
 <p align="center">

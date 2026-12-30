@@ -21,7 +21,7 @@ In **Session → Decision maker**, select a provider. ScrollOtter checks whether
 
 ### Test the connection
 
-Apple Intelligence, ChatGPT and Claude require **Allow desktop access** before Chrome can contact the helper. **Remove desktop access** revokes this permission for all accounts.
+Apple Intelligence, ChatGPT and Claude require **Allow desktop access** before Chrome can contact the helper. After you allow access, ScrollOtter checks the connection automatically. If the panel still shows an error, see [desktop AI troubleshooting](help.md#an-ai-provider-is-unavailable). **Remove desktop access** revokes this permission for all accounts.
 
 Once the provider is ready, expand **Initial feed check** and click its test button. The test uses a sample caption and takes no Instagram actions. Cloud tests use your subscription allowance.
 

@@ -4,6 +4,7 @@ const host = 'net.socialsnoot.instagram';
 export const desktopAccess: NativePermission = { permissions: ['nativeMessaging'] };
 const unavailable = 'Desktop AI unavailable. Install the optional helper or choose Rules only.';
 const needsAccess = 'Allow desktop access to check the helper on this computer.';
+const reopen = 'Desktop AI is unavailable in this panel. Close and reopen ScrollOtter, then try again.';
 const language = {
   expectedInputs: [{ type: 'text', languages: ['en'] }],
   expectedOutputs: [{ type: 'text', languages: ['en'] }],
@@ -68,14 +69,48 @@ async function desktopAllowed(provider: Provider, signal: AbortSignal) {
   return bounded(signal, 10000, () => chrome.permissions.contains(desktopAccess));
 }
 
-async function native(provider: Provider, signal: AbortSignal, input?: { interests: string; caption: string; description: string }) {
+// Chrome can keep the panel's pre-grant runtime object for the lifetime of the document.
+async function freshRuntime(frame: HTMLIFrameElement) {
+  frame.hidden = true;
+  frame.src = 'desktop.html';
+  try {
+    await new Promise<void>((resolve, reject) => {
+      frame.onload = () => resolve();
+      frame.onerror = reject;
+      document.body.appendChild(frame);
+    });
+    return frame.contentWindow?.chrome?.runtime;
+  } catch {
+    throw new Error(reopen);
+  }
+}
+
+async function native(provider: Provider, signal: AbortSignal,
+  input?: { interests: string; caption: string; description: string }, beforeRequest?: (stage: 'decision') => Promise<void>) {
   signal.throwIfAborted();
-  const result = await chrome.runtime.sendNativeMessage(host, {
-    provider, ...(input ?? { probe: true, interests: '', caption: '', description: '' }),
-  }).catch(() => { throw new Error(unavailable); });
-  if (!result || typeof result !== 'object') throw new Error(unavailable);
-  if ('error' in result) throw new Error(typeof result.error === 'string' ? result.error : unavailable);
-  return result;
+  const frame = typeof chrome.runtime.sendNativeMessage === 'function' ? undefined : globalThis.document?.createElement('iframe');
+  try {
+    const runtime = frame ? await bounded(signal, 10000, () => freshRuntime(frame)) : chrome.runtime;
+    const send = runtime?.sendNativeMessage;
+    if (typeof send !== 'function') throw new Error(reopen);
+    if (frame && !await desktopAllowed(provider, signal)) throw new Error(needsAccess);
+    if (beforeRequest) await beforeRequest('decision');
+    const timeout = !input ? 10000 : provider === 'apple' ? 30000 : 70000;
+    const result = await bounded(signal, timeout, async () => {
+      try {
+        return await send.call(runtime, host, {
+          provider, ...(input ?? { probe: true, interests: '', caption: '', description: '' }),
+        });
+      } catch {
+        throw new Error(unavailable);
+      }
+    });
+    if (!result || typeof result !== 'object') throw new Error(unavailable);
+    if ('error' in result) throw new Error(typeof result.error === 'string' ? result.error : unavailable);
+    return result;
+  } finally {
+    frame?.remove();
+  }
 }
 
 export interface ProviderState { ready: boolean; message: string; setup?: 'download' | 'permission' }
@@ -94,7 +129,7 @@ export async function checkProvider(provider: Provider, signal: AbortSignal): Pr
     return { ready: false, message: 'Chrome AI is unavailable here. Check Chrome version, disk space and device support, or use Rules only.' };
   }
   if (!await desktopAllowed(provider, signal)) return { ready: false, message: needsAccess, setup: 'permission' };
-  const response = await bounded(signal, 10000, deadline => native(provider, deadline));
+  const response = await native(provider, signal);
   if (!('ready' in response) || response.ready !== true) throw new Error(unavailable);
   return { ready: true, message: provider === 'apple' ? 'Apple Intelligence is ready.' : 'Signed in on this computer' };
 }
@@ -149,15 +184,12 @@ export async function analyze(post: InputPost, interests: string, signal: AbortS
     }
   }
   if (!await desktopAllowed(provider, signal)) throw new Error(needsAccess);
-  await beforeRequest?.('decision');
-  return bounded(signal, provider === 'apple' ? 30000 : 70000, async deadline => {
-    const result = await native(provider, deadline, input);
-    if (provider === 'apple') return decision(result);
-    if (!('provider' in result) || result.provider !== provider || !('decision' in result)) {
-      throw new Error('Provider could not be verified. Update the desktop helper.');
-    }
-    return decision(result.decision);
-  });
+  const result = await native(provider, signal, input, beforeRequest);
+  if (provider === 'apple') return decision(result);
+  if (!('provider' in result) || result.provider !== provider || !('decision' in result)) {
+    throw new Error('Provider could not be verified. Update the desktop helper.');
+  }
+  return decision(result.decision);
 }
 
 export async function testAI(provider: Provider, signal: AbortSignal) {

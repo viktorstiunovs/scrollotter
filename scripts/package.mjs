@@ -61,7 +61,7 @@ export async function packageExtension(root = resolve(import.meta.dirname, '..')
       !/^icons\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_.-]+\.png$/.test(path))) {
     throw Error('Invalid manifest icon path');
   }
-  const files = [...new Set(['manifest.json', 'panel.html', 'panel.css', ...icons, ...await sources(root)])].sort();
+  const files = [...new Set(['manifest.json', 'panel.html', 'desktop.html', 'panel.css', ...icons, ...await sources(root)])].sort();
   if (!files.includes('worker.js') || !files.includes('panel.js')) throw Error('Missing runtime source');
   const entries = {};
   for (const file of files) entries[file] = [await regularFile(root, `extension/${file}`), { mtime: new Date(1980, 0, 1) }];

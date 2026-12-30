@@ -113,3 +113,84 @@ test('desktop provider identity and decision must match the selected provider', 
   response = { provider: 'codex', decision: { ...decision, like: 'yes' } };
   await assert.rejects(analyze(post, '', signal(), 'codex'), /Invalid AI decision/);
 });
+
+function staleRuntime(t, sendNativeMessage) {
+  globalThis.chrome = { permissions: { contains: async () => true }, runtime: {} };
+  const remove = t.mock.fn();
+  globalThis.document = {
+    createElement: () => ({ contentWindow: { chrome: { runtime: { sendNativeMessage } } }, remove }),
+    body: { appendChild: frame => frame.onload() },
+  };
+  t.after(() => { delete globalThis.chrome; delete globalThis.document; });
+  return remove.mock;
+}
+
+test('a stale panel sends one decision after loading and checking the new document', async t => {
+  const calls = [];
+  const removed = staleRuntime(t, async (host, input) => {
+    calls.push([host, input]);
+    return { provider: 'codex', decision };
+  });
+  document.body.appendChild = frame => {
+    calls.push([frame.src, frame.hidden]);
+    frame.onload();
+  };
+  assert.deepEqual(await analyze(post, 'lighting', signal(), 'codex', async stage => calls.push(stage)), decision);
+  assert.deepEqual(calls, [['desktop.html', true], 'decision',
+    ['net.socialsnoot.instagram', { provider: 'codex', interests: 'lighting', ...post }]]);
+  assert.equal(removed.callCount(), 1);
+});
+
+test('a missing or blocked desktop document gives recovery steps before spending a request', async t => {
+  const removed = staleRuntime(t);
+  await assert.rejects(analyze(post, '', signal(), 'codex', assert.fail), /Close and reopen ScrollOtter/);
+  document.body.appendChild = frame => frame.onerror();
+  await assert.rejects(checkProvider('codex', signal()), /Close and reopen ScrollOtter/);
+  assert.equal(removed.callCount(), 2);
+});
+
+test('cancellation and revocation during document load prevent any desktop request', async t => {
+  const send = t.mock.fn();
+  const removed = staleRuntime(t, send);
+  const appended = Promise.withResolvers();
+  document.body.appendChild = appended.resolve;
+  const controller = new AbortController();
+  const pending = checkProvider('codex', controller.signal);
+  const frame = await appended.promise;
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.equal(removed.callCount(), 1);
+  frame.onload();
+  document.body.appendChild = frame => {
+    chrome.permissions.contains = async () => false;
+    frame.onload();
+  };
+  await assert.rejects(analyze(post, '', signal(), 'codex', assert.fail), /Allow desktop access/);
+  assert.equal(send.mock.callCount(), 0);
+  assert.equal(removed.callCount(), 2);
+});
+
+test('a timeout removes a stalled desktop document or pending native request without retrying', async t => {
+  const send = t.mock.fn(() => new Promise(() => {}));
+  const removed = staleRuntime(t, send);
+  let deadline;
+  t.mock.method(AbortSignal, 'timeout', () => (deadline = new AbortController()).signal);
+  for (const load of [false, true]) {
+    document.body.appendChild = frame => { if (load) frame.onload(); };
+    const pending = checkProvider('codex', signal());
+    await new Promise(resolve => setImmediate(resolve));
+    deadline.abort();
+    await assert.rejects(pending, /timed out/);
+    assert.equal(send.mock.callCount(), Number(load));
+  }
+  assert.equal(removed.callCount(), 2);
+});
+
+test('synchronous native invocation errors remain actionable', async t => {
+  globalThis.chrome = {
+    permissions: { contains: async () => true },
+    runtime: { sendNativeMessage: () => { throw new TypeError('internal'); } },
+  };
+  t.after(() => { delete globalThis.chrome; });
+  await assert.rejects(checkProvider('codex', signal()), /Desktop AI unavailable/);
+});

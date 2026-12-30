@@ -13,6 +13,7 @@ interface BrowserTab {
 }
 interface ScriptTarget { tabId: number; documentIds?: string[] }
 interface NativePermission { permissions: ['nativeMessaging'] }
+interface Window { chrome?: typeof chrome }
 declare const chrome: {
   storage: {
     local: ExtensionStorage;
@@ -23,7 +24,7 @@ declare const chrome: {
   runtime: {
     sendMessage(message: string): Promise<unknown>;
     onMessage: { addListener(callback: (message: unknown, sender: { tab?: BrowserTab; documentId?: string }) => void): void };
-    sendNativeMessage(host: string, message: object): Promise<unknown>;
+    sendNativeMessage?: (host: string, message: object) => Promise<unknown>;
     getManifest(): { version: string };
   };
   permissions: {
